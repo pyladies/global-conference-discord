@@ -24,8 +24,8 @@ api_base_url = "https://portal.pyladies.com/api/v1"
 schedule_cache_file = "/tmp/schedule_cache.json"
 livestream_url_file = "livestreams.toml"
 main_notification_channel_name = "session-notifications"
-# placeholder until the conference site has session pages
-session_url = "https://conference.pyladies.com/schedule/#{slug}"
+# each session's page on the conference site
+session_url = "https://2026.conference.pyladies.com/session/{slug}/"
 
 # optional simulated start time for testing program notifications
 # simulated_start_time = "2024-07-10T07:30:00+02:00"

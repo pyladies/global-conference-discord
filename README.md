@@ -36,7 +36,7 @@ Arguments and environment variables:
 * Environment variable `DISCORD_BOT_TOKEN`: Discord bot auth token (with Admin and `GUILD_MEMBERS` privileges)
 * Environment variable `PRETIX_TOKEN`: Pretix access token (preferably read-only)
 * Environment variable `PORTAL_CONFERENCE`: Conference slug on the PyLadiesCon portal, such as
-  `pyladiescon-2026`. The bot reads the program from `<api_base_url>/<slug>/sessions/` and posts
+  `2026`. The bot reads the program from `<api_base_url>/<slug>/sessions/` and posts
   each session in its room's Discord channel, taken from the room's Discord id in the portal admin.
   Without it, program notifications are off.
 * Environment variable `PROGRAM_REFRESH_MINUTES` (optional, default `1`): Minutes between fetches of
@@ -72,7 +72,7 @@ pip install .
 # set environment variables
 export DISCORD_BOT_TOKEN=...  # Windows: $env:DISCORD_BOT_TOKEN = '...'
 export PRETIX_TOKEN=...  # Windows: $env:PRETIX_TOKEN = '...'
-export PORTAL_CONFERENCE=pyladiescon-2026  # Windows: $env:PORTAL_CONFERENCE = 'pyladiescon-2026'
+export PORTAL_CONFERENCE=2026  # Windows: $env:PORTAL_CONFERENCE = '2026'
 
 # run the bot with a given config file
 run-bot --config-file your-config-file.toml
@@ -87,7 +87,7 @@ uv sync
 # set environment variables
 export DISCORD_BOT_TOKEN=...  # Windows: $env:DISCORD_BOT_TOKEN = '...'
 export PRETIX_TOKEN=...  # Windows: $env:PRETIX_TOKEN = '...'
-export PORTAL_CONFERENCE=pyladiescon-2026  # Windows: $env:PORTAL_CONFERENCE = 'pyladiescon-2026'
+export PORTAL_CONFERENCE=2026  # Windows: $env:PORTAL_CONFERENCE = '2026'
 
 # run the bot with a given config file
 uv run run-bot --config-file your-config-file.toml
@@ -146,7 +146,7 @@ To run the bot, use the following:
 # set environment variables
 export DISCORD_BOT_TOKEN=...  # Windows: $env:DISCORD_BOT_TOKEN = '...'
 export PRETIX_TOKEN=...  # Windows: $env:PRETIX_TOKEN = '...'
-export PORTAL_CONFERENCE=pyladiescon-2026  # Windows: $env:PORTAL_CONFERENCE = 'pyladiescon-2026'
+export PORTAL_CONFERENCE=2026  # Windows: $env:PORTAL_CONFERENCE = '2026'
 
 # run the bot with a given config file
 run-bot --config your-config-file.toml
