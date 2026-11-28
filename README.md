@@ -166,17 +166,26 @@ program from the portal.
 
 > [!WARNING]
 > Do the dry run on a test server with a test bot token, never on the conference server. In
-> simulated time the bot deletes all messages in the room channels when it starts, and its
+> simulated time the bot deletes the recent messages in the room channels when it starts, and its
 > announcements look like real ones.
 
 1. Set up a test server and bot as described above. The server needs the channel named in
    `main_notification_channel_name` of [test-config.toml](./test-config.toml).
-2. In `test-config.toml`, set `simulated_start_time` to a few minutes before the session you want
-   to see. The sprints start at `2026-12-07T15:00:00+00:00`, so `2026-12-07T14:50:00+00:00` shows
-   their announcement first.
-3. Keep `fast_mode = true` to make one real second count as one simulated minute. A whole
+2. Start the mock Pretix server in another terminal, as in
+   [Pretix Client Setup](docs/pretix-client-setup.md):
+
+   ```shell
+   python scripts/pretix-mock.py --port 8080
+   ```
+
+   Without it the announcements still work, but the log fills with Pretix connection errors.
+3. In `test-config.toml`, set `simulated_start_time` to about half an hour before the session you
+   want to see. The simulated clock starts with the process, before the bot has logged in, so a
+   session that starts too soon after it is missed. The sprints start at
+   `2026-12-07T15:00:00+00:00`, so `2026-12-07T14:30:00+00:00` shows their announcement first.
+4. Keep `fast_mode = true` to make one real second count as one simulated minute. A whole
    conference day then takes 24 minutes. Set it to `false` to run at normal speed.
-4. Run the bot with the test configuration:
+5. Run the bot with the test configuration:
 
    ```shell
    export DISCORD_BOT_TOKEN=...  # the test bot's token
@@ -187,15 +196,18 @@ program from the portal.
 
 What to expect:
 
-* Each session is announced in the main notification channel five simulated minutes before it
-  starts. The sprints of a slot share one post there.
+* Each session is announced in the main notification channel about five simulated minutes before
+  it starts. The sprints of a slot share one post there.
 * A room's channel only gets a post if the room's Discord id in the portal belongs to a channel on
-  the test server. The portal holds the ids of the conference server, so on a test server the log
-  says `Discord channel ... not found` for each room and the bot carries on. To try the room and
-  sprint channels, put a test channel's id on the room in the portal for the time of the dry run,
-  and set it back afterwards.
-* The log says `Schedule fetched successfully.` every minute. `Error fetching schedule` with a 404
-  means `PORTAL_CONFERENCE` is not the conference's slug on the portal.
+  the test server. For a room with no id yet, the log says `No Discord channel id set for room ...`.
+  For a room with the id of a channel on the conference server, it says
+  `Discord channel ... not found`. Either way the bot carries on.
+* To try the room and sprint channels, put a test channel's id on the room in the portal for the
+  time of the dry run, and set it back afterwards. The portal is the live source for the
+  production bot, so only do this while that bot is not running. The bot does not clear sprint
+  channels at startup, so posts from earlier dry runs stay there.
+* The log says `Schedule fetched successfully.` every real minute. `Error fetching schedule` with a
+  404 means `PORTAL_CONFERENCE` is not the conference's slug on the portal.
 
 ### Working with `uv`
 
