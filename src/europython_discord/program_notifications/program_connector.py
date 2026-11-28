@@ -13,6 +13,68 @@ from europython_discord.program_notifications.models import Program, Room, Sessi
 
 _logger = logging.getLogger(__name__)
 
+_SPRINT_KIND_CODE = "SPRINT"
+_SPRINTS_TITLE = "Sprint Sessions"
+
+
+def combine_sprints(sessions: list[Session]) -> list[Session]:
+    """Replace the sprints of a slot with one session that lists them.
+
+    Sprints run side by side for the whole slot, so they get one announcement in one
+    channel instead of one each. The combined session takes its title, slug and room
+    from the schedule's own entry for that slot when there is one (the portal's
+    "Sprint Sessions" entry, which is not content on its own), so the rooms of the
+    individual sprints are not shown.
+    """
+    sprints_by_slot: dict[tuple, list[Session]] = {}
+    for session in sessions:
+        if session.kind.code == _SPRINT_KIND_CODE:
+            sprints_by_slot.setdefault((session.slot.start, session.slot.end), []).append(session)
+
+    combined = []
+    for session in sessions:
+        slot = (session.slot.start, session.slot.end)
+        if session.kind.code != _SPRINT_KIND_CODE:
+            combined.append(session)
+            continue
+        if session is not sprints_by_slot[slot][0]:
+            continue  # listed in the combined session of the slot's first sprint
+
+        sprints = sprints_by_slot[slot]
+        umbrella = next(
+            (
+                other
+                for other in sessions
+                if not other.is_content
+                and other.kind.code != _SPRINT_KIND_CODE
+                and (other.slot.start, other.slot.end) == slot
+            ),
+            None,
+        )
+        base = umbrella or session
+        presenters = {}
+        for sprint in sprints:
+            for presenter in sprint.presenters:
+                presenters.setdefault(presenter.name, presenter)
+        levels = {sprint.level for sprint in sprints}
+        combined.append(
+            base.model_copy(
+                update={
+                    "title": umbrella.title if umbrella else _SPRINTS_TITLE,
+                    "kind": session.kind,
+                    "is_content": True,
+                    "level": levels.pop() if len(levels) == 1 else None,
+                    "duration_minutes": None,  # the length of the slot, not of one sprint
+                    "summary_md": "",
+                    "youtube_url": base.youtube_url
+                    or next((s.youtube_url for s in sprints if s.youtube_url), None),
+                    "presenters": list(presenters.values()),
+                    "sprints": sprints,
+                }
+            )
+        )
+    return combined
+
 
 class ProgramConnector:
     def __init__(
@@ -38,12 +100,13 @@ class ProgramConnector:
     async def parse_schedule(self, schedule: dict) -> dict[date, list[Session]]:
         """Parse the portal's sessions and return them grouped by their UTC date.
 
-        Breaks and other non-content slots are left out.
+        Breaks and other non-content slots are left out, and the sprints of a slot
+        are combined into one session.
         """
         program: Program = Program.model_validate(schedule)
 
         sessions_by_day = {}
-        for session in program.sessions:
+        for session in combine_sprints(program.sessions):
             if not session.is_content:
                 continue
             day = session.start.astimezone(UTC).date()

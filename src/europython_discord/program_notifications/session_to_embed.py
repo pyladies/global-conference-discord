@@ -78,12 +78,28 @@ def _create_description(session: Session, website_url: str | None) -> str | None
     :param website_url: Where "Read more" links to, if anywhere
     :return: The embed description
     """
-    if not session.summary_md:
+    if session.sprints:
+        summary_short = "\n".join(_format_sprint(sprint) for sprint in session.sprints)
+    elif not session.summary_md:
         return None
-    summary_short = textwrap.shorten(escape_markdown(session.summary_md), width=_SUMMARY_WIDTH)
+    else:
+        summary_short = textwrap.shorten(escape_markdown(session.summary_md), width=_SUMMARY_WIDTH)
     if not website_url:
         return summary_short
     return f"{summary_short}\n\n[Read more about this session]({website_url})"
+
+
+def _format_sprint(sprint: Session) -> str:
+    """Format one sprint of a combined sprint session as a list item.
+
+    :param sprint: The sprint
+    :return: The sprint's title and who leads it
+    """
+    line = f"- **{_format_title(escape_markdown(sprint.title))}**"
+    if sprint.presenters:
+        leads = ", ".join(escape_markdown(presenter.name) for presenter in sprint.presenters)
+        line += f" with {leads}"
+    return line
 
 
 def _format_title(title: str) -> str:

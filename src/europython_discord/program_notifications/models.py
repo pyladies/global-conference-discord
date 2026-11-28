@@ -55,6 +55,8 @@ class Session(BaseModel):
     youtube_url: str | None = None
     slot: Slot
     presenters: list[Presenter]
+    # Not from the portal: the sprints a combined sprint session stands for
+    sprints: list[Session] = []
 
     @property
     def start(self) -> AwareDatetime:

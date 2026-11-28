@@ -59,6 +59,84 @@ async def test_parse_schedule(program_connector, mock_schedule):
     assert len(sessions_by_day[date(2026, 11, 9)]) == 1
 
 
+def _sprint_entry(slug, kind, room, presenter=None, *, is_content=True):
+    title = slug.replace("-", " ").title()
+    return {
+        "slug": slug,
+        "title": title,
+        "kind": kind,
+        "is_content": is_content,
+        "level": "ALL" if is_content else None,
+        "duration_minutes": 30 if is_content else 480,
+        "summary_md": "Summary of " + title,
+        "youtube_url": None,
+        "slot": {
+            "start": "2026-11-09T15:00:00Z",
+            "end": "2026-11-09T23:00:00Z",
+            "room": {"name": room, "url": None, "discord_id": None},
+        },
+        "presenters": [{"name": presenter, "role": "Sprint Project Lead"}] if presenter else [],
+    }
+
+
+SPRINT = {"code": "SPRINT", "name": "Sprint"}
+OTHER = {"code": "OTHER", "name": "Other"}
+
+
+@pytest.mark.asyncio
+async def test_parse_schedule_combines_sprints(program_connector, mock_schedule):
+    mock_schedule["sessions"] = [
+        _sprint_entry("django-sprint", SPRINT, "Sprints 1", "Tim"),
+        _sprint_entry("sprint-sessions", OTHER, "Sprint", is_content=False),
+        _sprint_entry("toolkit-sprint", SPRINT, "Sprints 2", "Keith"),
+    ]
+
+    sessions_by_day = await program_connector.parse_schedule(mock_schedule)
+
+    [session] = sessions_by_day[date(2026, 11, 9)]
+    # title, slug and room are those of the slot's own entry, not of a sprint
+    assert session.slug == "sprint-sessions"
+    assert session.title == "Sprint Sessions"
+    assert session.room.name == "Sprint"
+    assert session.kind.name == "Sprint"
+    assert session.duration == 480
+    assert session.level == "ALL"
+    assert [presenter.name for presenter in session.presenters] == ["Tim", "Keith"]
+    assert [sprint.slug for sprint in session.sprints] == ["django-sprint", "toolkit-sprint"]
+
+
+@pytest.mark.asyncio
+async def test_parse_schedule_combines_sprints_without_slot_entry(program_connector, mock_schedule):
+    mock_schedule["sessions"] = [
+        _sprint_entry("django-sprint", SPRINT, "Sprints 1", "Tim"),
+        _sprint_entry("toolkit-sprint", SPRINT, "Sprints 2", "Keith"),
+    ]
+
+    sessions_by_day = await program_connector.parse_schedule(mock_schedule)
+
+    [session] = sessions_by_day[date(2026, 11, 9)]
+    assert session.title == "Sprint Sessions"
+    assert session.duration == 480
+    assert len(session.sprints) == 2
+
+
+@pytest.mark.asyncio
+async def test_parse_schedule_keeps_other_sessions_in_a_sprint_slot(
+    program_connector, mock_schedule
+):
+    mock_schedule["sessions"] = [
+        _sprint_entry("django-sprint", SPRINT, "Sprints 1", "Tim"),
+        _sprint_entry("long-workshop", {"code": "WORKSHOP", "name": "Workshop"}, "Workshop"),
+    ]
+
+    sessions_by_day = await program_connector.parse_schedule(mock_schedule)
+
+    assert [session.slug for session in sessions_by_day[date(2026, 11, 9)]] == [
+        "django-sprint",
+        "long-workshop",
+    ]
+
+
 @pytest.mark.asyncio
 async def test_parse_schedule_empty_program(program_connector, mock_schedule):
     mock_schedule["program"] = "internal"

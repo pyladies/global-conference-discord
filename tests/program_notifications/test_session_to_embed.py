@@ -68,6 +68,25 @@ def test_embed_title_with_markdown(session: Session) -> None:
     assert embed.title == "A talk about \\_\\_slots\\_\\_ and \\*things\\*."
 
 
+def test_embed_description_lists_sprints(session: Session) -> None:
+    """A combined sprint session lists its sprints instead of a summary."""
+    django = session.model_copy(
+        update={
+            "title": "Contribute to *Django*",
+            "presenters": [Presenter(name="Tim", role="Sprint Project Lead")],
+        }
+    )
+    toolkit = session.model_copy(update={"title": "Organizers Toolkit", "presenters": []})
+    session.summary_md = "Not shown."
+    session.sprints = [django, toolkit]
+
+    embed = session_to_embed.create_session_embed(session, None)
+
+    assert embed.description == (
+        "- **Contribute to \\*Django\\*** with Tim\n- **Organizers Toolkit**"
+    )
+
+
 def test_embed_description_short(session: Session) -> None:
     """Test the description (summary) of the embed with a short summary."""
     session.summary_md = "Short summary."
