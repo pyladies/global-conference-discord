@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 
 import pytest
+from discord import Forbidden
 
 from europython_discord.program_notifications.cog import ProgramNotificationsCog
 from europython_discord.program_notifications.config import ProgramNotificationsConfig
@@ -138,7 +139,7 @@ def _sprint(slug, kind_code, room, discord_id, *, is_content=True):
     }
 
 
-async def load_sprints(cog, channels, *, with_slot_entry=True):
+async def load_sprints(cog, channels, *, with_slot_entry=True, slot_entry_id=None):
     channels.setdefault(SPRINT_1_ID, FakeChannel("sprint-django"))
     channels.setdefault(SPRINT_2_ID, FakeChannel("sprint-toolkit"))
     sessions = [
@@ -146,7 +147,9 @@ async def load_sprints(cog, channels, *, with_slot_entry=True):
         _sprint("toolkit-sprint", "SPRINT", "Sprints 2", str(SPRINT_2_ID)),
     ]
     if with_slot_entry:
-        sessions.append(_sprint("sprint-sessions", "OTHER", "Sprint", None, is_content=False))
+        sessions.append(
+            _sprint("sprint-sessions", "OTHER", "Sprint", slot_entry_id, is_content=False)
+        )
     connector = cog.program_connector
     connector.sessions_by_day = await connector.parse_schedule({"sessions": sessions})
 
@@ -189,6 +192,135 @@ async def test_sprints_are_not_posted_again_when_the_slot_entry_changes(cog, cha
 
     assert len(channels[1].sent) == 2
     assert len(channels[SPRINT_1_ID].sent) == 1
+
+
+async def test_sprints_without_slot_entry_each_post_in_their_own_channel(
+    cog, channels, monkeypatch
+):
+    await load_sprints(cog, channels, with_slot_entry=False)
+    upcoming(cog, monkeypatch, "django-sprint")
+
+    await cog.notify_sessions.coro(cog)
+
+    assert channels[1].sent[1][1].title == "Sprint Sessions"
+    # the combined post takes the first sprint's room, whose channel gets the sprint itself
+    assert [embed.title for _, embed in channels[SPRINT_1_ID].sent] == ["Django Sprint"]
+    assert [embed.title for _, embed in channels[SPRINT_2_ID].sent] == ["Toolkit Sprint"]
+
+
+async def test_sprint_sessions_entry_added_after_a_sprint_was_posted(cog, channels, monkeypatch):
+    channels[SPRINT_1_ID] = FakeChannel("sprint-django")
+    connector = cog.program_connector
+    lone = _sprint("django-sprint", "SPRINT", "Sprints 1", str(SPRINT_1_ID))
+    connector.sessions_by_day = await connector.parse_schedule({"sessions": [lone]})
+    upcoming(cog, monkeypatch, "django-sprint")
+    await cog.notify_sessions.coro(cog)
+    assert len(channels[1].sent) == 2
+
+    # the entry and a second sprint appear: only the new sprint is posted, in its channel
+    await load_sprints(cog, channels)
+    upcoming(cog, monkeypatch, "sprint-sessions")
+    await cog.notify_sessions.coro(cog)
+    await cog.notify_sessions.coro(cog)
+
+    assert len(channels[1].sent) == 2
+    assert len(channels[SPRINT_1_ID].sent) == 1
+    assert [embed.title for _, embed in channels[SPRINT_2_ID].sent] == ["Toolkit Sprint"]
+
+
+async def test_sprint_sessions_room_with_a_sprints_channel_posts_there_once(
+    cog, channels, monkeypatch
+):
+    await load_sprints(cog, channels, slot_entry_id=str(SPRINT_1_ID))
+    upcoming(cog, monkeypatch, "sprint-sessions")
+
+    await cog.notify_sessions.coro(cog)
+
+    assert [embed.title for _, embed in channels[SPRINT_1_ID].sent] == ["Django Sprint"]
+
+
+async def test_sprint_sessions_room_with_its_own_channel_gets_the_combined_post(
+    cog, channels, monkeypatch
+):
+    channels[13] = FakeChannel("sprints")
+    await load_sprints(cog, channels, slot_entry_id="13")
+    upcoming(cog, monkeypatch, "sprint-sessions")
+
+    await cog.notify_sessions.coro(cog)
+
+    assert channels[13].sent[0][0] == "# Starting in 5 minutes @ Sprint"
+    assert [embed.title for _, embed in channels[13].sent] == ["Sprint Sessions"]
+    assert len(channels[SPRINT_1_ID].sent) == 1
+
+
+async def test_sprint_without_a_channel_does_not_stop_the_others(cog, channels, monkeypatch):
+    await load_sprints(cog, channels)
+    del channels[SPRINT_1_ID]
+    upcoming(cog, monkeypatch, "sprint-sessions")
+
+    await cog.notify_sessions.coro(cog)
+
+    assert len(channels[SPRINT_2_ID].sent) == 1
+
+
+async def test_sprint_without_a_room_does_not_stop_the_others(cog, channels, monkeypatch):
+    await load_sprints(cog, channels)
+    sprint_sessions = upcoming(cog, monkeypatch, "sprint-sessions")[0]
+    sprint_sessions.sprints[0].slot.room = None
+
+    await cog.notify_sessions.coro(cog)
+
+    assert channels[SPRINT_1_ID].sent == []
+    assert len(channels[SPRINT_2_ID].sent) == 1
+
+
+class NoPermissionChannel(FakeChannel):
+    async def send(self, content=None, embed=None) -> None:  # noqa: ARG002 (unused argument)
+        response = type("Response", (), {"status": 403, "reason": "Forbidden"})()
+        raise Forbidden(response, "Missing Permissions")
+
+
+async def test_channel_the_bot_cannot_post_in_does_not_stop_the_others(
+    cog, channels, monkeypatch, caplog
+):
+    await load_sprints(cog, channels)
+    channels[SPRINT_1_ID] = NoPermissionChannel("sprint-django")
+    upcoming(cog, monkeypatch, "sprint-sessions")
+
+    await cog.notify_sessions.coro(cog)
+    await cog.notify_sessions.coro(cog)
+
+    assert "Could not post in Discord channel 11 for room 'Sprints 1'" in caplog.text
+    assert len(channels[SPRINT_2_ID].sent) == 1
+    assert len(channels[1].sent) == 2
+
+
+async def test_channel_that_takes_no_messages_is_skipped(cog, channels, monkeypatch, caplog):
+    await load_sprints(cog, channels)
+    channels[SPRINT_1_ID] = object()  # a category has no send()
+    upcoming(cog, monkeypatch, "sprint-sessions")
+
+    await cog.notify_sessions.coro(cog)
+
+    assert "Discord channel 11 for room 'Sprints 1' takes no messages" in caplog.text
+    assert len(channels[SPRINT_2_ID].sent) == 1
+
+
+async def test_session_in_all_rooms_is_not_posted_in_sprint_channels(cog, channels, monkeypatch):
+    await load_sprints(cog, channels)
+    connector = cog.program_connector
+    with mock_schedule_file.open() as f:
+        keynote_day = await connector.parse_schedule(json.load(f))
+    connector.sessions_by_day.update(keynote_day)
+    upcoming(cog, monkeypatch, "opening-keynote")
+
+    await cog.notify_sessions.coro(cog)
+    await cog.purge_all_room_channels()
+
+    assert len(channels[MAIN_ID].sent) == 1
+    assert channels[SPRINT_1_ID].sent == []
+    assert not channels[SPRINT_1_ID].purged
+    assert channels[MAIN_ID].purged
 
 
 async def test_nothing_upcoming(cog, channels, monkeypatch):

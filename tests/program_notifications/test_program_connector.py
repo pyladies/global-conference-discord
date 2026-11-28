@@ -198,19 +198,69 @@ async def test_parse_schedule_combines_sprints_per_slot(program_connector, mock_
 
 
 @pytest.mark.asyncio
-async def test_get_rooms_includes_sprint_rooms(program_connector, mock_schedule):
+async def test_get_rooms_leaves_out_sprint_rooms(program_connector, mock_schedule):
     entries = [
         _sprint_entry("django-sprint", SPRINT, "Sprints 1", "Tim"),
         _sprint_entry("toolkit-sprint", SPRINT, "Sprints 2", "Keith"),
         _sprint_entry("sprint-sessions", OTHER, "Sprint", is_content=False),
+        _sprint_entry("long-workshop", {"code": "WORKSHOP", "name": "Workshop"}, "Workshop"),
     ]
-    entries[0]["slot"]["room"]["discord_id"] = "11"
-    entries[1]["slot"]["room"]["discord_id"] = "12"
+    for discord_id, entry in enumerate(entries, start=11):
+        entry["slot"]["room"]["discord_id"] = str(discord_id)
     mock_schedule["sessions"] = entries
 
     program_connector.sessions_by_day = await program_connector.parse_schedule(mock_schedule)
 
-    assert [room.name for room in program_connector.get_rooms()] == ["Sprints 1", "Sprints 2"]
+    # neither the sprints' own rooms nor the room of the combined session
+    assert [room.name for room in program_connector.get_rooms()] == ["Workshop"]
+
+
+@pytest.mark.asyncio
+async def test_parse_schedule_prefers_the_sprint_sessions_entry(program_connector, mock_schedule):
+    lunch = _sprint_entry("lunch", {"code": "BREAK", "name": "Break"}, "Main", is_content=False)
+    shared = _sprint_entry("sprint-desk", OTHER, "Sprints 1", is_content=False)
+    mock_schedule["sessions"] = [
+        lunch,
+        shared,
+        _sprint_entry("django-sprint", SPRINT, "Sprints 1", "Tim"),
+        _sprint_entry("sprint-sessions", OTHER, "Sprint", is_content=False),
+    ]
+
+    sessions_by_day = await program_connector.parse_schedule(mock_schedule)
+
+    # kind Other before a break, and a room of its own before a sprint's room
+    [session] = sessions_by_day[date(2026, 11, 9)]
+    assert session.slug == "sprint-sessions"
+
+
+@pytest.mark.asyncio
+async def test_missing_sprint_sessions_entry_is_warned_about_once(
+    program_connector, mock_schedule, caplog
+):
+    mock_schedule["sessions"] = [
+        _sprint_entry("django-sprint", SPRINT, "Sprints 1", "Tim"),
+        _sprint_entry("toolkit-sprint", SPRINT, "Sprints 2", "Keith"),
+    ]
+
+    with caplog.at_level("WARNING"):
+        await program_connector.parse_schedule(mock_schedule)
+        await program_connector.parse_schedule(mock_schedule)
+
+    assert [record.message for record in caplog.records] == [
+        "No 'Sprint Sessions' entry with the times of the sprints at 2026-11-09 15:00:00+00:00"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_single_sprint_without_slot_entry_is_not_warned_about(
+    program_connector, mock_schedule, caplog
+):
+    mock_schedule["sessions"] = [_sprint_entry("django-sprint", SPRINT, "Sprints 1", "Tim")]
+
+    with caplog.at_level("WARNING"):
+        await program_connector.parse_schedule(mock_schedule)
+
+    assert caplog.records == []
 
 
 @pytest.mark.asyncio

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 
-from discord import Client, TextChannel
+from discord import Client, Embed, HTTPException, TextChannel
 from discord.ext import commands, tasks
 from discord.utils import get as discord_get
 
@@ -85,13 +85,20 @@ class ProgramNotificationsCog(commands.Cog):
     async def notify_sessions(self) -> None:
         # determine sessions to send notifications for
         sessions_to_notify = []
+        late_sprints = []
         for session in await self.program_connector.get_upcoming_sessions():
             # a combined sprint session also counts as notified through its sprints,
             # so adding or removing the slot's own entry does not post it again
             keys = {session.key, *(sprint.key for sprint in session.sprints)}
-            if keys & self.notified_sessions:
-                continue  # already notified
-            sessions_to_notify.append(session)
+            if not keys & self.notified_sessions:
+                sessions_to_notify.append(session)
+                continue
+            # already notified, but a sprint published since then still gets its own post
+            late_sprints += [s for s in session.sprints if s.key not in self.notified_sessions]
+
+        for sprint in late_sprints:
+            self.notified_sessions.add(sprint.key)
+            await self._send_sprint(sprint)
 
         if not sessions_to_notify:
             return
@@ -114,34 +121,54 @@ class ProgramNotificationsCog(commands.Cog):
             embed = session_to_embed.create_session_embed(session, self._session_url(session))
 
             await main_notification_channel.send(embed=embed)
+            # from here on a failure must not post the session again
+            self.notified_sessions.add(session.key)
+            self.notified_sessions.update(sprint.key for sprint in session.sprints)
+
+            # each sprint of a combined sprint session goes to its own channel, and the
+            # combined post stays out of a channel that has a sprint's own post
+            sprint_channels = [await self._send_sprint(sprint) for sprint in session.sprints]
+
             for room in rooms:
                 room_channel = self._get_room_channel(room)
-                if room_channel is None:
+                if room_channel is None or room_channel in sprint_channels:
                     continue
                 #await room_channel.edit(
                 #    topic=f"Livestream: [YouTube]({livestream_url})" if livestream_url else ""
                 #)
-                await room_channel.send(
-                    content=f"# Starting in 5 minutes @ {room_label}",
-                    embed=embed,
+                await self._send(
+                    room_channel, room, f"# Starting in 5 minutes @ {room_label}", embed
                 )
 
-            # each sprint of a combined sprint session also goes to its own channel
-            for sprint in session.sprints:
-                if sprint.room is None or sprint.room == session.room:
-                    continue
-                sprint_channel = self._get_room_channel(sprint.room)
-                if sprint_channel is None:
-                    continue
-                await sprint_channel.send(
-                    content=f"# Starting in 5 minutes @ {sprint.room.name}",
-                    embed=session_to_embed.create_session_embed(sprint, self._session_url(sprint)),
-                )
+    async def _send_sprint(self, sprint: Session) -> TextChannel | None:
+        """Post a sprint in its own room's channel and return that channel."""
+        if sprint.room is None:
+            return None
+        channel = self._get_room_channel(sprint.room)
+        if channel is not None:
+            embed = session_to_embed.create_session_embed(sprint, self._session_url(sprint))
+            await self._send(
+                channel, sprint.room, f"# Starting in 5 minutes @ {sprint.room.name}", embed
+            )
+        return channel
 
-            # send session notification message to room and main channel
+    async def _send(self, channel: TextChannel, room: Room, content: str, embed: Embed) -> None:
+        """Post in a room's channel.
 
-            self.notified_sessions.add(session.key)
-            self.notified_sessions.update(sprint.key for sprint in session.sprints)
+        A channel the bot cannot post in is skipped with a warning, so that it does
+        not stop the notifications for the other channels.
+        """
+        if not hasattr(channel, "send"):
+            _logger.warning(
+                f"Discord channel {room.discord_id} for room {room.name!r} takes no messages"
+            )
+            return
+        try:
+            await channel.send(content=content, embed=embed)
+        except HTTPException as e:
+            _logger.warning(
+                f"Could not post in Discord channel {room.discord_id} for room {room.name!r}: {e}"
+            )
 
     async def purge_all_room_channels(self) -> None:
         _logger.info("Purging all room channels...")

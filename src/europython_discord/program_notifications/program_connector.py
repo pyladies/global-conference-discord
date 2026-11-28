@@ -14,10 +14,11 @@ from europython_discord.program_notifications.models import Program, Room, Sessi
 _logger = logging.getLogger(__name__)
 
 _SPRINT_KIND_CODE = "SPRINT"
+_UMBRELLA_KIND_CODE = "OTHER"
 _SPRINTS_TITLE = "Sprint Sessions"
 
 
-def combine_sprints(sessions: list[Session]) -> list[Session]:
+def combine_sprints(sessions: list[Session], warned: set | None = None) -> list[Session]:
     """Replace the sprints of a slot with one session that lists them.
 
     Sprints run side by side for the whole slot, so the main channel gets one
@@ -27,8 +28,11 @@ def combine_sprints(sessions: list[Session]) -> list[Session]:
     as ``sprints``, so each can still be posted in its own room's channel.
 
     A slot with no such entry keeps a single sprint as it is, and combines several
-    under the room and link of the sprint with the first slug.
+    under the room and link of the sprint with the first slug, with a warning.
+    ``warned`` holds the slots already warned about, so a caller that parses the
+    program again and again logs each one once.
     """
+    warned = set() if warned is None else warned
     sprints_by_slot: dict[tuple, list[Session]] = {}
     for session in sessions:
         if session.kind.code == _SPRINT_KIND_CODE:
@@ -44,53 +48,65 @@ def combine_sprints(sessions: list[Session]) -> list[Session]:
             continue  # listed in the combined session of the slot's first sprint
 
         sprints = sprints_by_slot[slot]
-        # the slot's own entry is in a room: one without a room is in every room
-        umbrella = next(
-            (
-                other
-                for other in sessions
-                if not other.is_content
-                and other.kind.code != _SPRINT_KIND_CODE
-                and other.room is not None
-                and (other.slot.start, other.slot.end) == slot
-            ),
-            None,
-        )
+        umbrella = _sprint_sessions_entry(sessions, sprints)
         if umbrella is None:
-            _logger.warning(
-                f"No 'Sprint Sessions' entry with the times of the sprints at {session.start}"
-            )
             if len(sprints) == 1:
                 combined.append(session)
                 continue
+            if slot not in warned:
+                warned.add(slot)
+                _logger.warning(
+                    f"No 'Sprint Sessions' entry with the times of the sprints at {session.start}"
+                )
 
-        # by slug, so the session does not change with the order the portal lists them in
-        base = umbrella or min(sprints, key=lambda sprint: sprint.slug)
-        presenters = {}
-        for sprint in sprints:
-            for presenter in sprint.presenters:
-                presenters.setdefault(presenter.name, presenter)
-        levels = {sprint.level for sprint in sprints}
-        combined.append(
-            base.model_copy(
-                update={
-                    "title": umbrella.title if umbrella else _SPRINTS_TITLE,
-                    "kind": session.kind,
-                    "is_content": True,
-                    "level": levels.pop() if len(levels) == 1 else None,
-                    "duration_minutes": None,  # the length of the slot, not of one sprint
-                    "summary_md": "",
-                    "youtube_url": base.youtube_url
-                    or next((s.youtube_url for s in sprints if s.youtube_url), None),
-                    "presenters": list(presenters.values()),
-                    # a sprint lasts the whole slot, whatever its own duration says
-                    "sprints": [
-                        sprint.model_copy(update={"duration_minutes": None}) for sprint in sprints
-                    ],
-                }
-            )
-        )
+        combined.append(_combined_session(umbrella, sprints))
     return combined
+
+
+def _combined_session(umbrella: Session | None, sprints: list[Session]) -> Session:
+    """Return one session for these sprints, on the slot's own entry if there is one."""
+    # by slug, so the session does not change with the order the portal lists them in
+    base = umbrella or min(sprints, key=lambda sprint: sprint.slug)
+    presenters = {}
+    for sprint in sprints:
+        for presenter in sprint.presenters:
+            presenters.setdefault(presenter.name, presenter)
+    levels = {sprint.level for sprint in sprints}
+    return base.model_copy(
+        update={
+            "title": umbrella.title if umbrella else _SPRINTS_TITLE,
+            "kind": sprints[0].kind,
+            "is_content": True,
+            "level": levels.pop() if len(levels) == 1 else None,
+            "duration_minutes": None,  # the length of the slot, not of one sprint
+            "summary_md": "",
+            "youtube_url": base.youtube_url
+            or next((s.youtube_url for s in sprints if s.youtube_url), None),
+            "presenters": list(presenters.values()),
+            # a sprint lasts the whole slot, whatever its own duration says
+            "sprints": [sprint.model_copy(update={"duration_minutes": None}) for sprint in sprints],
+        }
+    )
+
+
+def _sprint_sessions_entry(sessions: list[Session], sprints: list[Session]) -> Session | None:
+    """Return the schedule's own entry for the slot of these sprints, if it has one."""
+    slot = (sprints[0].slot.start, sprints[0].slot.end)
+    sprint_rooms = [sprint.room for sprint in sprints]
+    # the slot's own entry is in a room: one without a room is in every room
+    candidates = [
+        other
+        for other in sessions
+        if not other.is_content
+        and other.kind.code != _SPRINT_KIND_CODE
+        and other.room is not None
+        and (other.slot.start, other.slot.end) == slot
+    ]
+    # of several, the one most like "Sprint Sessions": kind Other, in a room of its own
+    candidates.sort(
+        key=lambda other: (other.kind.code != _UMBRELLA_KIND_CODE, other.room in sprint_rooms)
+    )
+    return candidates[0] if candidates else None
 
 
 class ProgramConnector:
@@ -113,6 +129,8 @@ class ProgramConnector:
 
         self._fetch_lock = asyncio.Lock()
         self.sessions_by_day: dict[date, list[Session]] | None = None
+        # sprint slots already warned about, as the program is parsed on every fetch
+        self._warned_sprint_slots: set = set()
 
     async def parse_schedule(self, schedule: dict) -> dict[date, list[Session]]:
         """Parse the portal's sessions and return them grouped by their UTC date.
@@ -123,7 +141,7 @@ class ProgramConnector:
         program: Program = Program.model_validate(schedule)
 
         sessions_by_day = {}
-        for session in combine_sprints(program.sessions):
+        for session in combine_sprints(program.sessions, self._warned_sprint_slots):
             if not session.is_content:
                 continue
             day = session.start.astimezone(UTC).date()
@@ -132,14 +150,18 @@ class ProgramConnector:
         return sessions_by_day
 
     def get_rooms(self) -> list[Room]:
-        """Rooms of the loaded schedule that have a Discord channel."""
+        """Rooms of the loaded schedule that have a Discord channel.
+
+        Sprint rooms are left out: their channels belong to the sprint projects, so a
+        session in all rooms is not posted there and a test run does not purge them.
+        """
         rooms = {}
         for sessions in (self.sessions_by_day or {}).values():
             for session in sessions:
-                # the sprints of a combined sprint session keep their own rooms
-                for in_room in (session, *session.sprints):
-                    if in_room.room is not None and in_room.room.discord_id:
-                        rooms.setdefault(in_room.room.discord_id, in_room.room)
+                if session.kind.code == _SPRINT_KIND_CODE:
+                    continue
+                if session.room is not None and session.room.discord_id:
+                    rooms.setdefault(session.room.discord_id, session.room)
         return list(rooms.values())
 
     async def fetch_schedule(self) -> None:
