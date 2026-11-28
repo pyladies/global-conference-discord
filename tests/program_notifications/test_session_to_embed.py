@@ -82,9 +82,11 @@ def test_embed_description_lists_sprints(session: Session) -> None:
 
     embed = session_to_embed.create_session_embed(session, None)
 
-    assert embed.description == (
-        "- **Contribute to \\*Django\\*** with Tim\n- **Organizers Toolkit**"
-    )
+    sprint_list = "- **Contribute to \\*Django\\*** with Tim\n- **Organizers Toolkit**"
+    assert embed.description == sprint_list
+
+    embed = session_to_embed.create_session_embed(session, SESSION_URL)
+    assert embed.description == f"{sprint_list}\n\n[Read more about this session]({SESSION_URL})"
 
 
 def test_embed_description_short(session: Session) -> None:

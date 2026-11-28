@@ -121,6 +121,99 @@ async def test_parse_schedule_combines_sprints_without_slot_entry(program_connec
 
 
 @pytest.mark.asyncio
+async def test_parse_schedule_keeps_a_single_sprint_without_slot_entry(
+    program_connector, mock_schedule
+):
+    mock_schedule["sessions"] = [_sprint_entry("django-sprint", SPRINT, "Sprints 1", "Tim")]
+
+    sessions_by_day = await program_connector.parse_schedule(mock_schedule)
+
+    [session] = sessions_by_day[date(2026, 11, 9)]
+    assert session.title == "Django Sprint"
+    assert session.summary_md == "Summary of Django Sprint"
+    assert session.sprints == []
+
+
+@pytest.mark.asyncio
+async def test_parse_schedule_sprint_order_does_not_change_the_session(
+    program_connector, mock_schedule
+):
+    sprints = [
+        _sprint_entry("toolkit-sprint", SPRINT, "Sprints 2", "Keith"),
+        _sprint_entry("django-sprint", SPRINT, "Sprints 1", "Tim"),
+    ]
+    keys = []
+    for ordered in (sprints, sprints[::-1]):
+        mock_schedule["sessions"] = ordered
+        sessions_by_day = await program_connector.parse_schedule(mock_schedule)
+        [session] = sessions_by_day[date(2026, 11, 9)]
+        keys.append(session.key)
+
+    assert keys[0] == keys[1]
+    assert keys[0][0] == "django-sprint"
+
+
+@pytest.mark.asyncio
+async def test_parse_schedule_ignores_a_roomless_entry_in_the_sprint_slot(
+    program_connector, mock_schedule
+):
+    announcement = _sprint_entry("announcements", OTHER, "unused", is_content=False)
+    announcement["slot"]["room"] = None
+    mock_schedule["sessions"] = [
+        announcement,
+        _sprint_entry("django-sprint", SPRINT, "Sprints 1", "Tim"),
+        _sprint_entry("sprint-sessions", OTHER, "Sprint", is_content=False),
+    ]
+
+    sessions_by_day = await program_connector.parse_schedule(mock_schedule)
+
+    [session] = sessions_by_day[date(2026, 11, 9)]
+    assert session.slug == "sprint-sessions"
+    assert session.room.name == "Sprint"
+
+
+@pytest.mark.asyncio
+async def test_parse_schedule_combines_sprints_per_slot(program_connector, mock_schedule):
+    later = _sprint_entry("late-sprint", SPRINT, "Sprints 1", "Tim")
+    later["slot"]["end"] = "2026-11-09T19:00:00Z"
+    mock_schedule["sessions"] = [
+        _sprint_entry("django-sprint", SPRINT, "Sprints 1", "Tim"),
+        _sprint_entry("toolkit-sprint", SPRINT, "Sprints 2", "Tim"),
+        _sprint_entry("sprint-sessions", OTHER, "Sprint", is_content=False),
+        later,
+    ]
+    mock_schedule["sessions"][1]["level"] = "BEGINNER"
+
+    sessions_by_day = await program_connector.parse_schedule(mock_schedule)
+
+    combined, alone = sessions_by_day[date(2026, 11, 9)]
+    assert [sprint.slug for sprint in combined.sprints] == ["django-sprint", "toolkit-sprint"]
+    # the same lead on two sprints is named once, and mixed levels give no level
+    assert [presenter.name for presenter in combined.presenters] == ["Tim"]
+    assert combined.level is None
+    # each sprint shows the length of the slot
+    assert [sprint.duration for sprint in combined.sprints] == [480, 480]
+    assert alone.slug == "late-sprint"
+    assert alone.sprints == []
+
+
+@pytest.mark.asyncio
+async def test_get_rooms_includes_sprint_rooms(program_connector, mock_schedule):
+    entries = [
+        _sprint_entry("django-sprint", SPRINT, "Sprints 1", "Tim"),
+        _sprint_entry("toolkit-sprint", SPRINT, "Sprints 2", "Keith"),
+        _sprint_entry("sprint-sessions", OTHER, "Sprint", is_content=False),
+    ]
+    entries[0]["slot"]["room"]["discord_id"] = "11"
+    entries[1]["slot"]["room"]["discord_id"] = "12"
+    mock_schedule["sessions"] = entries
+
+    program_connector.sessions_by_day = await program_connector.parse_schedule(mock_schedule)
+
+    assert [room.name for room in program_connector.get_rooms()] == ["Sprints 1", "Sprints 2"]
+
+
+@pytest.mark.asyncio
 async def test_parse_schedule_keeps_other_sessions_in_a_sprint_slot(
     program_connector, mock_schedule
 ):

@@ -20,11 +20,14 @@ _SPRINTS_TITLE = "Sprint Sessions"
 def combine_sprints(sessions: list[Session]) -> list[Session]:
     """Replace the sprints of a slot with one session that lists them.
 
-    Sprints run side by side for the whole slot, so they get one announcement in one
-    channel instead of one each. The combined session takes its title, slug and room
-    from the schedule's own entry for that slot when there is one (the portal's
-    "Sprint Sessions" entry, which is not content on its own), so the rooms of the
-    individual sprints are not shown.
+    Sprints run side by side for the whole slot, so the main channel gets one
+    announcement for all of them instead of one each. The combined session takes its
+    title, slug and room from the schedule's own entry for that slot (the portal's
+    "Sprint Sessions" entry, which is not content on its own). The sprints stay on it
+    as ``sprints``, so each can still be posted in its own room's channel.
+
+    A slot with no such entry keeps a single sprint as it is, and combines several
+    under the room and link of the sprint with the first slug.
     """
     sprints_by_slot: dict[tuple, list[Session]] = {}
     for session in sessions:
@@ -33,25 +36,36 @@ def combine_sprints(sessions: list[Session]) -> list[Session]:
 
     combined = []
     for session in sessions:
-        slot = (session.slot.start, session.slot.end)
         if session.kind.code != _SPRINT_KIND_CODE:
             combined.append(session)
             continue
+        slot = (session.slot.start, session.slot.end)
         if session is not sprints_by_slot[slot][0]:
             continue  # listed in the combined session of the slot's first sprint
 
         sprints = sprints_by_slot[slot]
+        # the slot's own entry is in a room: one without a room is in every room
         umbrella = next(
             (
                 other
                 for other in sessions
                 if not other.is_content
                 and other.kind.code != _SPRINT_KIND_CODE
+                and other.room is not None
                 and (other.slot.start, other.slot.end) == slot
             ),
             None,
         )
-        base = umbrella or session
+        if umbrella is None:
+            _logger.warning(
+                f"No 'Sprint Sessions' entry with the times of the sprints at {session.start}"
+            )
+            if len(sprints) == 1:
+                combined.append(session)
+                continue
+
+        # by slug, so the session does not change with the order the portal lists them in
+        base = umbrella or min(sprints, key=lambda sprint: sprint.slug)
         presenters = {}
         for sprint in sprints:
             for presenter in sprint.presenters:
@@ -69,7 +83,10 @@ def combine_sprints(sessions: list[Session]) -> list[Session]:
                     "youtube_url": base.youtube_url
                     or next((s.youtube_url for s in sprints if s.youtube_url), None),
                     "presenters": list(presenters.values()),
-                    "sprints": sprints,
+                    # a sprint lasts the whole slot, whatever its own duration says
+                    "sprints": [
+                        sprint.model_copy(update={"duration_minutes": None}) for sprint in sprints
+                    ],
                 }
             )
         )
@@ -119,8 +136,10 @@ class ProgramConnector:
         rooms = {}
         for sessions in (self.sessions_by_day or {}).values():
             for session in sessions:
-                if session.room is not None and session.room.discord_id:
-                    rooms.setdefault(session.room.discord_id, session.room)
+                # the sprints of a combined sprint session keep their own rooms
+                for in_room in (session, *session.sprints):
+                    if in_room.room is not None and in_room.room.discord_id:
+                        rooms.setdefault(in_room.room.discord_id, in_room.room)
         return list(rooms.values())
 
     async def fetch_schedule(self) -> None:

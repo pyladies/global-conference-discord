@@ -117,6 +117,80 @@ async def test_session_in_all_rooms(cog, channels, monkeypatch):
         ]
 
 
+SPRINT_1_ID = 11
+SPRINT_2_ID = 12
+
+
+def _sprint(slug, kind_code, room, discord_id, *, is_content=True):
+    return {
+        "slug": slug,
+        "title": slug.replace("-", " ").title(),
+        "kind": {"code": kind_code, "name": kind_code.title()},
+        "is_content": is_content,
+        "level": "ALL" if is_content else None,
+        "duration_minutes": 30,
+        "slot": {
+            "start": "2026-11-09T15:00:00Z",
+            "end": "2026-11-09T23:00:00Z",
+            "room": {"name": room, "url": None, "discord_id": discord_id},
+        },
+        "presenters": [],
+    }
+
+
+async def load_sprints(cog, channels, *, with_slot_entry=True):
+    channels.setdefault(SPRINT_1_ID, FakeChannel("sprint-django"))
+    channels.setdefault(SPRINT_2_ID, FakeChannel("sprint-toolkit"))
+    sessions = [
+        _sprint("django-sprint", "SPRINT", "Sprints 1", str(SPRINT_1_ID)),
+        _sprint("toolkit-sprint", "SPRINT", "Sprints 2", str(SPRINT_2_ID)),
+    ]
+    if with_slot_entry:
+        sessions.append(_sprint("sprint-sessions", "OTHER", "Sprint", None, is_content=False))
+    connector = cog.program_connector
+    connector.sessions_by_day = await connector.parse_schedule({"sessions": sessions})
+
+
+async def test_sprints_post_once_in_main_and_each_in_its_own_channel(cog, channels, monkeypatch):
+    await load_sprints(cog, channels)
+    upcoming(cog, monkeypatch, "sprint-sessions")
+
+    await cog.notify_sessions.coro(cog)
+
+    # one post in the main channel for both sprints
+    main = channels[1].sent
+    assert len(main) == 2
+    assert main[1][1].title == "Sprint Sessions"
+    assert main[1][1].url == "https://example.com/schedule/#sprint-sessions"
+    assert "Django Sprint" in main[1][1].description
+    assert "Toolkit Sprint" in main[1][1].description
+
+    # and each sprint on its own in its project channel
+    [(content, embed)] = channels[SPRINT_1_ID].sent
+    assert content == "# Starting in 5 minutes @ Sprints 1"
+    assert embed.title == "Django Sprint"
+    assert embed.url == "https://example.com/schedule/#django-sprint"
+    assert embed.fields[3].value == "480 minutes"
+    [(content, embed)] = channels[SPRINT_2_ID].sent
+    assert content == "# Starting in 5 minutes @ Sprints 2"
+    assert embed.title == "Toolkit Sprint"
+    assert channels[MAIN_ID].sent == []
+
+
+async def test_sprints_are_not_posted_again_when_the_slot_entry_changes(cog, channels, monkeypatch):
+    await load_sprints(cog, channels)
+    upcoming(cog, monkeypatch, "sprint-sessions")
+    await cog.notify_sessions.coro(cog)
+
+    # the "Sprint Sessions" entry goes away: the combined session has another slug now
+    await load_sprints(cog, channels, with_slot_entry=False)
+    upcoming(cog, monkeypatch, "django-sprint")
+    await cog.notify_sessions.coro(cog)
+
+    assert len(channels[1].sent) == 2
+    assert len(channels[SPRINT_1_ID].sent) == 1
+
+
 async def test_nothing_upcoming(cog, channels, monkeypatch):
     upcoming(cog, monkeypatch)
 

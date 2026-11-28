@@ -86,7 +86,10 @@ class ProgramNotificationsCog(commands.Cog):
         # determine sessions to send notifications for
         sessions_to_notify = []
         for session in await self.program_connector.get_upcoming_sessions():
-            if session.key in self.notified_sessions:
+            # a combined sprint session also counts as notified through its sprints,
+            # so adding or removing the slot's own entry does not post it again
+            keys = {session.key, *(sprint.key for sprint in session.sprints)}
+            if keys & self.notified_sessions:
                 continue  # already notified
             sessions_to_notify.append(session)
 
@@ -123,9 +126,22 @@ class ProgramNotificationsCog(commands.Cog):
                     embed=embed,
                 )
 
+            # each sprint of a combined sprint session also goes to its own channel
+            for sprint in session.sprints:
+                if sprint.room is None or sprint.room == session.room:
+                    continue
+                sprint_channel = self._get_room_channel(sprint.room)
+                if sprint_channel is None:
+                    continue
+                await sprint_channel.send(
+                    content=f"# Starting in 5 minutes @ {sprint.room.name}",
+                    embed=session_to_embed.create_session_embed(sprint, self._session_url(sprint)),
+                )
+
             # send session notification message to room and main channel
 
             self.notified_sessions.add(session.key)
+            self.notified_sessions.update(sprint.key for sprint in session.sprints)
 
     async def purge_all_room_channels(self) -> None:
         _logger.info("Purging all room channels...")
