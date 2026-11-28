@@ -152,6 +152,51 @@ export PORTAL_CONFERENCE=2026  # Windows: $env:PORTAL_CONFERENCE = '2026'
 run-bot --config your-config-file.toml
 ```
 
+### Test the program notifications
+
+Run the tests. They need no Discord server and no network:
+
+```shell
+uv run pytest
+```
+
+To see the announcements in Discord before the conference, do a dry run with simulated time. The
+bot then acts as if the clock were at `simulated_start_time` and announces the sessions of the real
+program from the portal.
+
+> [!WARNING]
+> Do the dry run on a test server with a test bot token, never on the conference server. In
+> simulated time the bot deletes all messages in the room channels when it starts, and its
+> announcements look like real ones.
+
+1. Set up a test server and bot as described above. The server needs the channel named in
+   `main_notification_channel_name` of [test-config.toml](./test-config.toml).
+2. In `test-config.toml`, set `simulated_start_time` to a few minutes before the session you want
+   to see. The sprints start at `2026-12-07T15:00:00+00:00`, so `2026-12-07T14:50:00+00:00` shows
+   their announcement first.
+3. Keep `fast_mode = true` to make one real second count as one simulated minute. A whole
+   conference day then takes 24 minutes. Set it to `false` to run at normal speed.
+4. Run the bot with the test configuration:
+
+   ```shell
+   export DISCORD_BOT_TOKEN=...  # the test bot's token
+   export PRETIX_TOKEN=pretix-mock-token
+   export PORTAL_CONFERENCE=2026
+   uv run run-bot --config-file test-config.toml
+   ```
+
+What to expect:
+
+* Each session is announced in the main notification channel five simulated minutes before it
+  starts. The sprints of a slot share one post there.
+* A room's channel only gets a post if the room's Discord id in the portal belongs to a channel on
+  the test server. The portal holds the ids of the conference server, so on a test server the log
+  says `Discord channel ... not found` for each room and the bot carries on. To try the room and
+  sprint channels, put a test channel's id on the room in the portal for the time of the dry run,
+  and set it back afterwards.
+* The log says `Schedule fetched successfully.` every minute. `Error fetching schedule` with a 404
+  means `PORTAL_CONFERENCE` is not the conference's slug on the portal.
+
 ### Working with `uv`
 
 This is a list of useful commands when working with `uv`.

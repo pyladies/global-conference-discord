@@ -44,7 +44,8 @@ main_notification_channel_name = "programme-notifications"
 session_url = "https://2026.conference.pyladies.com/session/{slug}/"
 
 # optional simulated start time for testing program notifications
-simulated_start_time = "2025-07-14T09:15:00+02:00"
+# ten minutes before the first announced session of PyLadiesCon 2026
+simulated_start_time = "2026-12-05T16:50:00+00:00"
 
 # optional fast mode for faster testing of program notifications
 # will only take effect if simulated_start_time is set
