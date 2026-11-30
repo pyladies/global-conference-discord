@@ -5,7 +5,7 @@ registration_form_channel_name = "registration-form"
 registration_help_channel_name = "registration-help"
 registration_log_channel_name = "registration-log"
 
-pretix_base_url = "https://pretix.eu/api/v1/organizers/pyladiescon/events/2025"
+pretix_base_url = "https://pretix.eu/api/v1/organizers/pyladiescon/events/2026"
 
 registered_cache_file = "/tmp/registered_log.txt"
 pretix_cache_file = "/tmp/pretix_cache.json"
