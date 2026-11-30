@@ -34,8 +34,9 @@ session_url = "https://2026.conference.pyladies.com/session/{slug}/"
 # will only take effect if simulated_start_time is set
 # fast_mode = true
 
-# each room's Discord channel is the room's discord_id in the portal, for example
-# "Main Stage": #main-stage, "Workshop": #workshops, "Sprints": #sprints-general
+# each room's channel comes from the room's Discord id (the numeric channel ID) in the
+# portal; the channels set up so far are #main-stage for Main Stage, #workshops for
+# Workshop and #sprints-general for the sprints
 
 [guild_statistics]
 required_role = "Organizer"
