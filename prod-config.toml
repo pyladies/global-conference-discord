@@ -33,8 +33,10 @@ main_notification_channel_name = "session-notifications"
 # fast_mode = true
 
 [program_notifications.rooms_to_channel_names]
-"Main Stream" = "main-stream"
-"Activities & Open Spaces" = "activities-open-spaces"
+"Main Stage" = "main-stage"
+"Workshop" = "workshops"
+"Sprints" = "sprints-general"
+#"Activities & Open Spaces" = "activities-open-spaces"
 
 [guild_statistics]
 required_role = "Organizer"
