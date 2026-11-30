@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 import pytest
-from discord import Forbidden
+from discord import ClientException, Forbidden, Thread
 
 from europython_discord.program_notifications.cog import ProgramNotificationsCog
 from europython_discord.program_notifications.config import ProgramNotificationsConfig
@@ -16,11 +16,27 @@ MAIN_ID = 1253767145725235229
 ACTIVITIES_ID = 1253767145725235230
 
 
+class FakePermissions:
+    def __init__(self, *missing: str) -> None:
+        for name in ("view_channel", "send_messages", "send_messages_in_threads", "embed_links"):
+            setattr(self, name, name not in missing)
+
+
+class FakeGuild:
+    me = object()
+
+
 class FakeChannel:
-    def __init__(self, name: str) -> None:
+    def __init__(self, name: str, *missing_permissions: str) -> None:
         self.name = name
         self.sent = []
         self.purged = False
+        self.guild = FakeGuild()
+        self.permissions = FakePermissions(*missing_permissions)
+
+    def permissions_for(self, member) -> FakePermissions:
+        assert member is self.guild.me
+        return self.permissions
 
     async def send(self, content=None, embed=None) -> None:
         self.sent.append((content, embed))
@@ -418,26 +434,6 @@ async def test_refresh_interval(channels, config, monkeypatch):
         cog.fetch_schedule.cancel()
 
 
-class FakePermissions:
-    def __init__(self, **missing: bool) -> None:
-        self.view_channel = self.send_messages = self.embed_links = True
-        for name in missing:
-            setattr(self, name, False)
-
-
-class GuildChannel(FakeChannel):
-    """A channel that knows the bot's permissions in it."""
-
-    def __init__(self, name: str, **missing: bool) -> None:
-        super().__init__(name)
-        self.permissions = FakePermissions(**missing)
-        self.guild = type("Guild", (), {"me": object()})()
-
-    def permissions_for(self, member) -> FakePermissions:
-        assert member is self.guild.me
-        return self.permissions
-
-
 def _log_lines(caplog):
     return [record.getMessage() for record in caplog.records]
 
@@ -464,8 +460,7 @@ async def test_log_channels_includes_sprint_rooms(cog, channels, caplog):
 
 
 async def test_log_channels_warns_about_missing_permissions(cog, channels, caplog):
-    channels[MAIN_ID] = GuildChannel("main-stream", send_messages=False, embed_links=False)
-    channels[ACTIVITIES_ID] = GuildChannel("activities-open-spaces")
+    channels[MAIN_ID] = FakeChannel("main-stream", "send_messages", "embed_links")
     caplog.set_level("INFO")
     cog.log_channels()
 
@@ -526,3 +521,82 @@ async def test_on_ready_logs_channels(cog, monkeypatch, caplog):
     await cog.on_ready()
 
     assert "Room 'Main Stream' posts in #main-stream" in _log_lines(caplog)
+
+
+class FakeForum:
+    """A forum or category channel: the bot can see it, but not post in it."""
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+
+
+class FakeThread(Thread):
+    def __init__(self, name: str, *missing_permissions: str) -> None:
+        self._name = name
+        self.permissions = FakePermissions(*missing_permissions)
+
+    @property
+    def name(self) -> str:
+        return self._name
+
+    @property
+    def guild(self) -> FakeGuild:
+        return FakeGuild()
+
+    def permissions_for(self, member) -> FakePermissions:
+        assert member is FakeGuild.me
+        return self.permissions
+
+
+async def test_log_channels_warns_about_a_channel_that_takes_no_messages(cog, channels, caplog):
+    channels[MAIN_ID] = FakeForum("main-forum")
+    cog.log_channels()
+
+    assert "Room 'Main Stream' posts in #main-forum, but it takes no messages" in _log_lines(caplog)
+
+
+async def test_log_channels_checks_sending_in_threads_for_a_thread(cog, channels, caplog):
+    # a thread can allow send_messages and still not let the bot post
+    channels[MAIN_ID] = FakeThread("main-thread", "send_messages_in_threads")
+    cog.log_channels()
+
+    assert (
+        "Room 'Main Stream' posts in #main-thread, but the bot lacks send_messages_in_threads there"
+    ) in _log_lines(caplog)
+
+
+async def test_log_channels_failure_does_not_stop_the_bot(cog, monkeypatch, caplog):
+    def get_all_rooms():
+        raise ClientException("Parent channel not found")
+
+    monkeypatch.setattr(cog.program_connector, "get_all_rooms", get_all_rooms)
+    cog.log_channels()
+
+    assert "Could not check the rooms' Discord channels" in _log_lines(caplog)
+
+
+async def test_on_ready_fetches_the_schedule_before_logging(cog, monkeypatch, caplog):
+    loaded = cog.program_connector.sessions_by_day
+    cog.program_connector.sessions_by_day = None
+
+    async def fetch_schedule():
+        cog.program_connector.sessions_by_day = loaded
+
+    monkeypatch.setattr(cog.program_connector, "fetch_schedule", fetch_schedule)
+    monkeypatch.setattr(cog.notify_sessions, "start", lambda: None)
+    caplog.set_level("INFO")
+    await cog.on_ready()
+
+    assert "Room 'Main Stream' posts in #main-stream" in _log_lines(caplog)
+
+
+def test_get_all_rooms_keeps_rooms_that_share_a_name(cog):
+    sessions = next(iter(cog.program_connector.sessions_by_day.values()))
+    first = next(s for s in sessions if s.room is not None)
+    twin = first.model_copy(deep=True)
+    twin.slot.room.discord_id = "42"
+    sessions.append(twin)
+
+    ids = [room.discord_id for room in cog.program_connector.get_all_rooms()]
+    assert "42" in ids
+    assert first.room.discord_id in ids

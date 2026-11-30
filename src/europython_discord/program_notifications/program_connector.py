@@ -171,8 +171,8 @@ class ProgramConnector:
             for session in sessions:
                 for room in [session.room, *(sprint.room for sprint in session.sprints)]:
                     if room is not None:
-                        rooms.setdefault(room.name, room)
-        return [rooms[name] for name in sorted(rooms)]
+                        rooms.setdefault((room.name, room.discord_id or ""), room)
+        return [rooms[key] for key in sorted(rooms)]
 
     async def fetch_schedule(self) -> None:
         """Fetch schedule data from the portal API and write it to a file as backup."""

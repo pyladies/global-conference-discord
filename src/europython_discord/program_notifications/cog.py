@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 
-from discord import Client, Embed, HTTPException, TextChannel
+from discord import Client, Embed, HTTPException, TextChannel, Thread
 from discord.ext import commands, tasks
 from discord.utils import get as discord_get
 
@@ -14,16 +14,17 @@ from europython_discord.program_notifications.program_connector import ProgramCo
 
 _logger = logging.getLogger(__name__)
 
-# what the bot needs in a room's channel to post its announcements there
-_NEEDED_PERMISSIONS = ("view_channel", "send_messages", "embed_links")
-
-
-def _missing_permissions(channel: TextChannel) -> list[str]:
-    """Return the permissions the bot needs and lacks in this channel."""
-    if not hasattr(channel, "permissions_for"):
-        return []
+def _posting_problem(channel: TextChannel) -> str | None:
+    """Return why the bot cannot post its announcements in this channel, if it cannot."""
+    if not hasattr(channel, "send"):
+        return "it takes no messages"  # a forum or category channel
+    send = "send_messages_in_threads" if isinstance(channel, Thread) else "send_messages"
     permissions = channel.permissions_for(channel.guild.me)
-    return [name for name in _NEEDED_PERMISSIONS if not getattr(permissions, name)]
+    needed = ("view_channel", send, "embed_links")
+    missing = [name for name in needed if not getattr(permissions, name)]
+    if missing:
+        return f"the bot lacks {', '.join(missing)} there"
+    return None
 
 
 class ProgramNotificationsCog(commands.Cog):
@@ -48,7 +49,7 @@ class ProgramNotificationsCog(commands.Cog):
 
         self.notified_sessions = set()
         # the room ids last logged, to log them again only when the portal changes them
-        self._logged_room_ids: dict[str, str | None] | None = None
+        self._logged_room_ids: list[tuple[str, str | None]] | None = None
         _logger.info("Cog 'Program Notifications' has been initialized")
 
     @commands.Cog.listener()
@@ -98,10 +99,17 @@ class ProgramNotificationsCog(commands.Cog):
         """Log the channel each room posts in, and warn about any it cannot post in.
 
         Runs when the bot is ready and again whenever a room's Discord id changes in
-        the portal, so the bot's logs show the effect of an edit in the portal.
+        the portal, so the bot's logs show the effect of an edit in the portal. Only
+        a log: a failure here must not stop the notifier or the schedule updates.
         """
+        try:
+            self._log_channels()
+        except Exception:
+            _logger.exception("Could not check the rooms' Discord channels")
+
+    def _log_channels(self) -> None:
         rooms = self.program_connector.get_all_rooms()
-        room_ids = {room.name: room.discord_id for room in rooms}
+        room_ids = [(room.name, room.discord_id) for room in rooms]
         if room_ids == self._logged_room_ids:
             return
         first_time = self._logged_room_ids is None
@@ -118,12 +126,9 @@ class ProgramNotificationsCog(commands.Cog):
             channel = self._get_room_channel(room)  # warns when there is none
             if channel is None:
                 continue
-            missing = _missing_permissions(channel)
-            if missing:
-                _logger.warning(
-                    f"Room {room.name!r} posts in #{channel.name}, "
-                    f"but the bot lacks {', '.join(missing)} there"
-                )
+            problem = _posting_problem(channel)
+            if problem:
+                _logger.warning(f"Room {room.name!r} posts in #{channel.name}, but {problem}")
             else:
                 _logger.info(f"Room {room.name!r} posts in #{channel.name}")
 
