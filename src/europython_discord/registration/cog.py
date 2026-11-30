@@ -17,10 +17,10 @@ _logger = logging.getLogger(__name__)
 
 # Discord's colon-syntax `:point_left:` does not work in button labels, so we use `\N{...}` here
 REGISTRATION_BUTTON_LABEL = "Register here \N{WHITE LEFT POINTING BACKHAND INDEX}"
-WELCOME_MESSAGE_TITLE = "## Welcome to PyLadiesCon 2025 on Discord! :tada::snake:"
+WELCOME_MESSAGE_TITLE = "## Welcome to PyLadiesCon 2026 on Discord! :tada::snake:"
 
 
-class RegistrationForm(discord.ui.Modal, title="PyLadiesCon 2025 Registration"):
+class RegistrationForm(discord.ui.Modal, title="PyLadiesCon 2026 Registration"):
     def __init__(
         self,
         config: RegistrationConfig,
@@ -203,7 +203,7 @@ class RegistrationCog(commands.Cog):
 
             :two: Fill in your Order ID and the name on your ticket. You can find them
             * Printed on your ticket
-            * In the email "[PyLadiesCon 2025] Your order: XXXXX" from support@pretix.eu
+            * In the email "[PyLadiesCon 2026] Your order: XXXXX" from support@pretix.eu
 
             :three: Click "Submit".
 
@@ -212,7 +212,7 @@ class RegistrationCog(commands.Cog):
             Experiencing trouble? Please contact us
             * In the {reg_help_channel.mention} channel
 
-            Enjoy our PyLadiesCon 2025 Community Server! :snake::computer::tada:
+            Enjoy our PyLadiesCon 2026 Community Server! :snake::computer::tada:
             """
         )
 
