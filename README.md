@@ -38,7 +38,10 @@ Arguments and environment variables:
 * Environment variable `PORTAL_CONFERENCE`: Conference slug on the PyLadiesCon portal, such as
   `2026`. The bot reads the program from `<api_base_url>/<slug>/sessions/` and posts
   each session in its room's Discord channel, taken from the room's Discord id in the portal admin.
-  Without it, program notifications are off.
+  Without it, program notifications are off. When the bot starts, and again whenever a room's
+  Discord id changes, its log names each room's channel (`Room 'Main Stage' posts in #main-stage`)
+  and warns about a room with no id, an id it cannot find, or a channel where it lacks View Channel,
+  Send Messages or Embed Links.
 * Environment variable `PROGRAM_REFRESH_MINUTES` (optional, default `1`): Minutes between fetches of
   the program from the portal. A change in the portal admin, such as a room's Discord id, reaches the
   bot within this time.

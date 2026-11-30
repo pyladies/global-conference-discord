@@ -14,6 +14,17 @@ from europython_discord.program_notifications.program_connector import ProgramCo
 
 _logger = logging.getLogger(__name__)
 
+# what the bot needs in a room's channel to post its announcements there
+_NEEDED_PERMISSIONS = ("view_channel", "send_messages", "embed_links")
+
+
+def _missing_permissions(channel: TextChannel) -> list[str]:
+    """Return the permissions the bot needs and lacks in this channel."""
+    if not hasattr(channel, "permissions_for"):
+        return []
+    permissions = channel.permissions_for(channel.guild.me)
+    return [name for name in _NEEDED_PERMISSIONS if not getattr(permissions, name)]
+
 
 class ProgramNotificationsCog(commands.Cog):
     def __init__(
@@ -36,10 +47,15 @@ class ProgramNotificationsCog(commands.Cog):
         #self.livestream_connector = LivestreamConnector(self.config.livestream_url_file)
 
         self.notified_sessions = set()
+        # the room ids last logged, to log them again only when the portal changes them
+        self._logged_room_ids: dict[str, str | None] | None = None
         _logger.info("Cog 'Program Notifications' has been initialized")
 
     @commands.Cog.listener()
     async def on_ready(self) -> None:
+        if self.program_connector.sessions_by_day is None:
+            await self.program_connector.fetch_schedule()
+        self.log_channels()
         if self.config.simulated_start_time:
             _logger.info("Running in simulated time mode.")
             _logger.info("Will purge all room channels to avoid pile-up of test notifications.")
@@ -74,6 +90,42 @@ class ProgramNotificationsCog(commands.Cog):
     async def fetch_schedule(self) -> None:
         _logger.info("Starting the periodic schedule update...")
         await self.program_connector.fetch_schedule()
+        # before the bot is ready no channel can be found; on_ready logs them then
+        if self.bot.is_ready():
+            self.log_channels()
+
+    def log_channels(self) -> None:
+        """Log the channel each room posts in, and warn about any it cannot post in.
+
+        Runs when the bot is ready and again whenever a room's Discord id changes in
+        the portal, so the bot's logs show the effect of an edit in the portal.
+        """
+        rooms = self.program_connector.get_all_rooms()
+        room_ids = {room.name: room.discord_id for room in rooms}
+        if room_ids == self._logged_room_ids:
+            return
+        first_time = self._logged_room_ids is None
+        self._logged_room_ids = room_ids
+
+        if first_time:
+            name = self.config.main_notification_channel_name
+            if discord_get(self.bot.get_all_channels(), name=name) is None:
+                _logger.warning(f"Main notification channel #{name} not found")
+            else:
+                _logger.info(f"Main notifications post in #{name}")
+
+        for room in rooms:
+            channel = self._get_room_channel(room)  # warns when there is none
+            if channel is None:
+                continue
+            missing = _missing_permissions(channel)
+            if missing:
+                _logger.warning(
+                    f"Room {room.name!r} posts in #{channel.name}, "
+                    f"but the bot lacks {', '.join(missing)} there"
+                )
+            else:
+                _logger.info(f"Room {room.name!r} posts in #{channel.name}")
 
     #@tasks.loop(minutes=5)
     #async def fetch_livestreams(self) -> None:

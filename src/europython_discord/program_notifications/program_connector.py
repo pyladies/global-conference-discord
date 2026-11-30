@@ -164,6 +164,16 @@ class ProgramConnector:
                     rooms.setdefault(session.room.discord_id, session.room)
         return list(rooms.values())
 
+    def get_all_rooms(self) -> list[Room]:
+        """Every room of the loaded schedule, sprint rooms included, by name."""
+        rooms = {}
+        for sessions in (self.sessions_by_day or {}).values():
+            for session in sessions:
+                for room in [session.room, *(sprint.room for sprint in session.sprints)]:
+                    if room is not None:
+                        rooms.setdefault(room.name, room)
+        return [rooms[name] for name in sorted(rooms)]
+
     async def fetch_schedule(self) -> None:
         """Fetch schedule data from the portal API and write it to a file as backup."""
         async with self._fetch_lock:

@@ -30,8 +30,12 @@ class FakeChannel:
 
 
 class FakeBot:
-    def __init__(self, channels: dict[int, FakeChannel]) -> None:
+    def __init__(self, channels: dict[int, FakeChannel], *, ready: bool = True) -> None:
         self.channels = channels
+        self.ready = ready
+
+    def is_ready(self) -> bool:
+        return self.ready
 
     def get_channel(self, channel_id: int) -> FakeChannel | None:
         return self.channels.get(channel_id)
@@ -412,3 +416,113 @@ async def test_refresh_interval(channels, config, monkeypatch):
         assert cog.fetch_schedule.minutes == 2.5
     finally:
         cog.fetch_schedule.cancel()
+
+
+class FakePermissions:
+    def __init__(self, **missing: bool) -> None:
+        self.view_channel = self.send_messages = self.embed_links = True
+        for name in missing:
+            setattr(self, name, False)
+
+
+class GuildChannel(FakeChannel):
+    """A channel that knows the bot's permissions in it."""
+
+    def __init__(self, name: str, **missing: bool) -> None:
+        super().__init__(name)
+        self.permissions = FakePermissions(**missing)
+        self.guild = type("Guild", (), {"me": object()})()
+
+    def permissions_for(self, member) -> FakePermissions:
+        assert member is self.guild.me
+        return self.permissions
+
+
+def _log_lines(caplog):
+    return [record.getMessage() for record in caplog.records]
+
+
+async def test_log_channels_names_each_rooms_channel(cog, caplog):
+    caplog.set_level("INFO")
+    cog.log_channels()
+
+    lines = _log_lines(caplog)
+    assert "Main notifications post in #session-notifications" in lines
+    assert "Room 'Main Stream' posts in #main-stream" in lines
+    assert "Room 'Activities & Open Spaces' posts in #activities-open-spaces" in lines
+
+
+async def test_log_channels_includes_sprint_rooms(cog, channels, caplog):
+    await load_sprints(cog, channels, slot_entry_id=None)
+    caplog.set_level("INFO")
+    cog.log_channels()
+
+    lines = _log_lines(caplog)
+    assert "Room 'Sprints 1' posts in #sprint-django" in lines
+    assert "Room 'Sprints 2' posts in #sprint-toolkit" in lines
+    assert "No Discord channel id set for room 'Sprint'" in lines
+
+
+async def test_log_channels_warns_about_missing_permissions(cog, channels, caplog):
+    channels[MAIN_ID] = GuildChannel("main-stream", send_messages=False, embed_links=False)
+    channels[ACTIVITIES_ID] = GuildChannel("activities-open-spaces")
+    caplog.set_level("INFO")
+    cog.log_channels()
+
+    lines = _log_lines(caplog)
+    assert (
+        "Room 'Main Stream' posts in #main-stream, "
+        "but the bot lacks send_messages, embed_links there"
+    ) in lines
+    assert "Room 'Activities & Open Spaces' posts in #activities-open-spaces" in lines
+
+
+async def test_log_channels_warns_about_channels_not_found(cog, channels, caplog):
+    del channels[1]
+    del channels[ACTIVITIES_ID]
+    cog.log_channels()
+
+    lines = _log_lines(caplog)
+    assert "Main notification channel #session-notifications not found" in lines
+    assert f"Discord channel {ACTIVITIES_ID} for room 'Activities & Open Spaces' not found" in lines
+
+
+async def test_log_channels_again_only_when_an_id_changes(cog, channels, caplog):
+    caplog.set_level("INFO")
+    cog.log_channels()
+    caplog.clear()
+
+    cog.log_channels()
+    assert caplog.records == []
+
+    channels[99] = FakeChannel("new-main-stage")
+    for sessions in cog.program_connector.sessions_by_day.values():
+        for session in sessions:
+            if session.room is not None and session.room.name == "Main Stream":
+                session.room.discord_id = "99"
+    cog.log_channels()
+
+    lines = _log_lines(caplog)
+    assert "Room 'Main Stream' posts in #new-main-stage" in lines
+    assert not any("Main notifications" in line for line in lines)
+
+
+@pytest.mark.parametrize("ready", [True, False])
+async def test_fetch_schedule_logs_channels_once_ready(cog, monkeypatch, caplog, ready):
+    async def fetch_schedule():
+        pass
+
+    monkeypatch.setattr(cog.program_connector, "fetch_schedule", fetch_schedule)
+    cog.bot.ready = ready
+    caplog.set_level("INFO")
+    await cog.fetch_schedule.coro(cog)
+
+    assert ("Room 'Main Stream' posts in #main-stream" in _log_lines(caplog)) is ready
+
+
+async def test_on_ready_logs_channels(cog, monkeypatch, caplog):
+    monkeypatch.setattr(cog.notify_sessions, "start", lambda: None)
+    caplog.set_level("INFO")
+    await cog.on_ready()
+
+    assert "Room 'Main Stream' posts in #main-stream" in _log_lines(caplog)
