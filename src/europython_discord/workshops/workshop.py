@@ -11,12 +11,14 @@ else:
     import tomli as tomllib
 
 
-class Tutorial(BaseModel, frozen=True):
+class Workshop(BaseModel, frozen=True):
     id: str
     title: str
     presenters: list[str]
     date: AwareDatetime
     url: str
+    # Name of the stage channel; also used as the name of the role given to the registered users
+    channel: str | None = None
 
     @field_validator("title")
     @classmethod
@@ -41,13 +43,13 @@ class Tutorial(BaseModel, frozen=True):
         return ", ".join(self.presenters)
 
 
-class _TutorialsFile(BaseModel):
-    tutorial: list[Tutorial]
+class _WorkshopsFile(BaseModel):
+    workshop: list[Workshop]
 
 
-def load_tutorials(path: Path) -> list[Tutorial]:
-    """Load the tutorials from the TOML file, in chronological order."""
-    tutorials = _TutorialsFile(**tomllib.loads(path.read_text(encoding="utf-8"))).tutorial
-    if len({t.id for t in tutorials}) != len(tutorials):
-        raise ValueError(f"Duplicated tutorial ids in '{path}'")
-    return sorted(tutorials, key=lambda t: t.date)
+def load_workshops(path: Path) -> list[Workshop]:
+    """Load the workshops from the TOML file, in chronological order."""
+    workshops = _WorkshopsFile(**tomllib.loads(path.read_text(encoding="utf-8"))).workshop
+    if len({t.id for t in workshops}) != len(workshops):
+        raise ValueError(f"Duplicated workshop ids in '{path}'")
+    return sorted(workshops, key=lambda t: t.date)

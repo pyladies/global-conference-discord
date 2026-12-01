@@ -5,7 +5,7 @@ from pathlib import Path
 from pydantic import BaseModel
 
 
-class TutorialsConfig(BaseModel):
+class WorkshopsConfig(BaseModel):
     registration_channel_name: str
     report_channel_name: str
-    tutorials_file: Path
+    workshops_file: Path
