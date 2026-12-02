@@ -40,3 +40,8 @@ main_notification_channel_name = "session-notifications"
 
 [guild_statistics]
 required_role = "Organizer"
+
+[workshops]
+registration_channel_name = "workshop-registration"
+report_channel_name = "workshop-report"
+workshops_file = "workshops.toml"

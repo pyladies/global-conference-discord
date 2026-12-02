@@ -1,0 +1,86 @@
+# Workshops users can register for in the workshops registration channel.
+#
+# - `id`: unique and stable (registrations are stored under it, don't change it
+#   once people started registering)
+# - `date`: TOML datetime *with* UTC offset; it is shown to every user in their
+#   own local timezone
+# - Entries are displayed in chronological order, regardless of the order here
+# - `channel` (optional): name of the stage channel. The bot creates a role with this name
+#   (without any permission), gives it to the registered users, and sets the channel so only
+#   that role can view and connect (hidden from @everyone and Participant). Workshops without
+#   it only log a warning
+# - `title` is limited to 100 characters (Discord select menu limit)
+
+# Generated from https://portal.pyladies.com/api/v1/2026/sessions/ (kind == WORKSHOP).
+
+[[workshop]]
+id = "stefanie-molin-workshop"
+title = "(Pre-)Commit to Better Code"
+presenters = ["Stefanie Molin"]
+date = 2026-12-05T21:00:00+00:00
+url = "https://2026.conference.pyladies.com/en/session/stefanie-molin-workshop/"
+channel = "workshop-precommit"
+
+[[workshop]]
+id = "how-to-imitate-your-data-create-synthetic-data-with-sdv"
+title = "How to imitate your data - create Synthetic data with SDV(SDVを使って疑似データを作ってみよう)"
+presenters = ["Maaya Ishida", "Sayaka"]
+date = 2026-12-06T03:30:00+00:00
+url = "https://2026.conference.pyladies.com/en/session/how-to-imitate-your-data-create-synthetic-data-with-sdv/"
+channel = "workshop-imitatedata"
+
+[[workshop]]
+id = "sheena-oconnell-workshop"
+title = "Modern frontend development without React"
+presenters = ["Sheena O'Connell"]
+date = 2026-12-06T09:00:00+00:00
+url = "https://2026.conference.pyladies.com/en/session/sheena-oconnell-workshop/"
+channel = "workshop-modernfrontend"
+
+[[workshop]]
+id = "decision-models-ai"
+title = "Building AI Systems That Know When to Decide (and When Not To)"
+presenters = ["Karolina Griciune"]
+date = 2026-12-06T13:00:00+00:00
+url = "https://2026.conference.pyladies.com/en/session/decision-models-ai/"
+channel = "workshop-buildingai"
+
+[[workshop]]
+id = "codeql-workshop"
+title = "Introduction to security research. Find a CVE with CodeQL."
+presenters = ["Sylwia Budzynska"]
+date = 2026-12-06T14:30:00+00:00
+url = "https://2026.conference.pyladies.com/en/session/codeql-workshop/"
+channel = "workshop-introsecurity"
+
+[[workshop]]
+id = "invite-cheuk-ting-ho-for-a-humble-data-workshop"
+title = "Be AI ready: How will your job change when AI joins the team?"
+presenters = ["Cheuk Ting Ho"]
+date = 2026-12-06T17:30:00+00:00
+url = "https://2026.conference.pyladies.com/en/session/invite-cheuk-ting-ho-for-a-humble-data-workshop/"
+channel = "workshop-aiready"
+
+[[workshop]]
+id = "jon-gould-workshop"
+title = "Your Python Resume: What Will Actually Get You Interviewed in 2027"
+presenters = ["Jon Gould"]
+date = 2026-12-07T09:00:00+00:00
+url = "https://2026.conference.pyladies.com/en/session/jon-gould-workshop/"
+channel = "workshop-resume"
+
+[[workshop]]
+id = "typedpython"
+title = "Typed Python: Zero to Hero"
+presenters = ["Abby Mitchell", "Maggie Moss"]
+date = 2026-12-07T15:00:00+00:00
+url = "https://2026.conference.pyladies.com/en/session/typedpython/"
+channel = "workshop-typedpython"
+
+[[workshop]]
+id = "mcp-workshop"
+title = "Build your first MCP server in Python"
+presenters = ["Pamela Fox"]
+date = 2026-12-07T17:00:00+00:00
+url = "https://2026.conference.pyladies.com/en/session/mcp-workshop/"
+channel = "workshop-mcpserver"
