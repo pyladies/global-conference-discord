@@ -36,6 +36,16 @@ Arguments and environment variables:
 * Argument `--config-file`: Path to .toml configuration file
 * Environment variable `DISCORD_BOT_TOKEN`: Discord bot auth token (with Admin and `GUILD_MEMBERS` privileges)
 * Environment variable `PRETIX_TOKEN`: Pretix access token (preferably read-only)
+* Environment variable `PORTAL_CONFERENCE`: Conference slug on the PyLadiesCon portal, such as
+  `2026`. The bot reads the program from `<api_base_url>/<slug>/sessions/` and posts
+  each session in its room's Discord channel, taken from the room's Discord id in the portal admin.
+  Without it, program notifications are off. When the bot starts, and again whenever a room's
+  Discord id changes, its log names each room's channel (`Room 'Main Stage' posts in #main-stage`)
+  and warns about a room with no id, an id it cannot find, or a channel where it lacks View Channel,
+  Send Messages or Embed Links.
+* Environment variable `PROGRAM_REFRESH_MINUTES` (optional, default `1`): Minutes between fetches of
+  the program from the portal. A change in the portal admin, such as a room's Discord id, reaches the
+  bot within this time.
 
 Included example configuration files:
 
@@ -46,7 +56,7 @@ Cache files (will be created if necessary):
 
 * `registered_log.txt`: List of registered users
 * `pretix_cache.json`: Local cache of Pretix ticket data
-* `schedule_cache.json`: Local cache of [programapi](https://github.com/europython/programapi) schedule
+* `schedule_cache.json`: Local cache of the portal's program
 
 ## Usage
 
@@ -66,6 +76,7 @@ pip install .
 # set environment variables
 export DISCORD_BOT_TOKEN=...  # Windows: $env:DISCORD_BOT_TOKEN = '...'
 export PRETIX_TOKEN=...  # Windows: $env:PRETIX_TOKEN = '...'
+export PORTAL_CONFERENCE=2026  # Windows: $env:PORTAL_CONFERENCE = '2026'
 
 # run the bot with a given config file
 run-bot --config-file your-config-file.toml
@@ -80,6 +91,7 @@ uv sync
 # set environment variables
 export DISCORD_BOT_TOKEN=...  # Windows: $env:DISCORD_BOT_TOKEN = '...'
 export PRETIX_TOKEN=...  # Windows: $env:PRETIX_TOKEN = '...'
+export PORTAL_CONFERENCE=2026  # Windows: $env:PORTAL_CONFERENCE = '2026'
 
 # run the bot with a given config file
 uv run run-bot --config-file your-config-file.toml
@@ -138,10 +150,68 @@ To run the bot, use the following:
 # set environment variables
 export DISCORD_BOT_TOKEN=...  # Windows: $env:DISCORD_BOT_TOKEN = '...'
 export PRETIX_TOKEN=...  # Windows: $env:PRETIX_TOKEN = '...'
+export PORTAL_CONFERENCE=2026  # Windows: $env:PORTAL_CONFERENCE = '2026'
 
 # run the bot with a given config file
 run-bot --config your-config-file.toml
 ```
+
+### Test the program notifications
+
+Run the tests. They need no Discord server and no network:
+
+```shell
+uv run pytest
+```
+
+To see the announcements in Discord before the conference, do a dry run with simulated time. The
+bot then acts as if the clock were at `simulated_start_time` and announces the sessions of the real
+program from the portal.
+
+> [!WARNING]
+> Do the dry run on a test server with a test bot token, never on the conference server. In
+> simulated time the bot deletes the recent messages in the room channels when it starts, and its
+> announcements look like real ones.
+
+1. Set up a test server and bot as described above. The server needs the channel named in
+   `main_notification_channel_name` of [test-config.toml](./test-config.toml).
+2. Start the mock Pretix server in another terminal, as in
+   [Pretix Client Setup](docs/pretix-client-setup.md):
+
+   ```shell
+   python scripts/pretix-mock.py --port 8080
+   ```
+
+   Without it the announcements still work, but the log fills with Pretix connection errors.
+3. In `test-config.toml`, set `simulated_start_time` to about half an hour before the session you
+   want to see. The simulated clock starts with the process, before the bot has logged in, so a
+   session that starts too soon after it is missed. The sprints start at
+   `2026-12-07T15:00:00+00:00`, so `2026-12-07T14:30:00+00:00` shows their announcement first.
+4. Keep `fast_mode = true` to make one real second count as one simulated minute. A whole
+   conference day then takes 24 minutes. Set it to `false` to run at normal speed.
+5. Run the bot with the test configuration:
+
+   ```shell
+   export DISCORD_BOT_TOKEN=...  # the test bot's token
+   export PRETIX_TOKEN=pretix-mock-token
+   export PORTAL_CONFERENCE=2026
+   uv run run-bot --config-file test-config.toml
+   ```
+
+What to expect:
+
+* Each session is announced in the main notification channel about five simulated minutes before
+  it starts. The sprints of a slot share one post there.
+* A room's channel only gets a post if the room's Discord id in the portal belongs to a channel on
+  the test server. For a room with no id yet, the log says `No Discord channel id set for room ...`.
+  For a room with the id of a channel on the conference server, it says
+  `Discord channel ... not found`. Either way the bot carries on.
+* To try the room and sprint channels, put a test channel's id on the room in the portal for the
+  time of the dry run, and set it back afterwards. The portal is the live source for the
+  production bot, so only do this while that bot is not running. The bot does not clear sprint
+  channels at startup, so posts from earlier dry runs stay there.
+* The log says `Schedule fetched successfully.` every real minute. `Error fetching schedule` with a
+  404 means `PORTAL_CONFERENCE` is not the conference's slug on the portal.
 
 ### Working with `uv`
 
@@ -201,7 +271,8 @@ deploy. `worker*` is the plain long-running shape.
    [cabotage](https://cabotage.us-east-2.psfhosted.computer/) and install the cabotage GitHub App on
    this repository.
 2. In the cabotage application, set the two secrets as environment variables: `DISCORD_BOT_TOKEN`
-   and `PRETIX_TOKEN`. No `.secrets` file exists in the container.
+   and `PRETIX_TOKEN`, plus `PORTAL_CONFERENCE` for the year's conference slug. No `.secrets` file
+   exists in the container.
 3. Set the auto-deploy branch to `main`. Every merge to `main` then builds and deploys automatically.
 4. **After the first deploy, scale `worker-bot` to exactly 1 replica.** New processes start at zero
    replicas and cabotage never scales them on its own, so the first deploy reports success without
@@ -232,6 +303,7 @@ docker build --tag europython-discord .
 docker run --rm \
     --env DISCORD_BOT_TOKEN=$DISCORD_BOT_TOKEN \
     --env PRETIX_TOKEN=$PRETIX_TOKEN \
+    --env PORTAL_CONFERENCE=$PORTAL_CONFERENCE \
     europython-discord
 ```
 
@@ -254,7 +326,7 @@ Related files:
     * [workshops.toml](./workshops.toml): Workshops configuration
 * On the VPS:
     * NOTE: Read-only files are in `/root`, Cache files created by the bot are in `/home/bot`
-    * `/root/.secrets`: Contains `DISCORD_BOT_TOKEN` and `PRETIX_TOKEN`
+    * `/root/.secrets`: Contains `DISCORD_BOT_TOKEN`, `PRETIX_TOKEN` and `PORTAL_CONFERENCE`
     * `/root/livestreams.toml`: Livestream URL configuration
     * `/home/bot/registered_log.txt`: Registration log
     * `/home/bot/pretix_cache.json`: Pretix cache

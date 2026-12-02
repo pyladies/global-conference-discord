@@ -1,0 +1,602 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+from discord import ClientException, Forbidden, Thread
+
+from europython_discord.program_notifications.cog import ProgramNotificationsCog
+from europython_discord.program_notifications.config import ProgramNotificationsConfig
+from europython_discord.program_notifications.models import Room
+
+mock_schedule_file = Path(__file__).parent / "mock_schedule.json"
+
+MAIN_ID = 1253767145725235229
+ACTIVITIES_ID = 1253767145725235230
+
+
+class FakePermissions:
+    def __init__(self, *missing: str) -> None:
+        for name in ("view_channel", "send_messages", "send_messages_in_threads", "embed_links"):
+            setattr(self, name, name not in missing)
+
+
+class FakeGuild:
+    me = object()
+
+
+class FakeChannel:
+    def __init__(self, name: str, *missing_permissions: str) -> None:
+        self.name = name
+        self.sent = []
+        self.purged = False
+        self.guild = FakeGuild()
+        self.permissions = FakePermissions(*missing_permissions)
+
+    def permissions_for(self, member) -> FakePermissions:
+        assert member is self.guild.me
+        return self.permissions
+
+    async def send(self, content=None, embed=None) -> None:
+        self.sent.append((content, embed))
+
+    async def purge(self) -> None:
+        self.purged = True
+
+
+class FakeBot:
+    def __init__(self, channels: dict[int, FakeChannel], *, ready: bool = True) -> None:
+        self.channels = channels
+        self.ready = ready
+
+    def is_ready(self) -> bool:
+        return self.ready
+
+    def get_channel(self, channel_id: int) -> FakeChannel | None:
+        return self.channels.get(channel_id)
+
+    def get_all_channels(self) -> list[FakeChannel]:
+        return list(self.channels.values())
+
+
+@pytest.fixture
+def channels():
+    return {
+        1: FakeChannel("session-notifications"),
+        MAIN_ID: FakeChannel("main-stream"),
+        ACTIVITIES_ID: FakeChannel("activities-open-spaces"),
+    }
+
+
+@pytest.fixture
+def config(tmp_path):
+    return ProgramNotificationsConfig(
+        api_base_url="https://portal.example/api/v1/",
+        schedule_cache_file=tmp_path / "cache.json",
+        livestream_url_file=tmp_path / "livestreams.toml",
+        main_notification_channel_name="session-notifications",
+        session_url="https://example.com/schedule/#{slug}",
+    )
+
+
+@pytest.fixture
+async def cog(channels, config):
+    cog = ProgramNotificationsCog(FakeBot(channels), config, "pyladiescon-2026")
+    with mock_schedule_file.open() as f:
+        schedule = json.load(f)
+    connector = cog.program_connector
+    connector.sessions_by_day = await connector.parse_schedule(schedule)
+    return cog
+
+
+def upcoming(cog, monkeypatch, *slugs):
+    sessions = [
+        session
+        for sessions in cog.program_connector.sessions_by_day.values()
+        for session in sessions
+        if session.slug in slugs
+    ]
+
+    async def get_upcoming_sessions():
+        return sessions
+
+    monkeypatch.setattr(cog.program_connector, "get_upcoming_sessions", get_upcoming_sessions)
+    return sessions
+
+
+def test_api_url_from_conference(cog):
+    assert (
+        cog.program_connector._api_url == "https://portal.example/api/v1/pyladiescon-2026/sessions/"
+    )
+
+
+async def test_session_in_a_room(cog, channels, monkeypatch):
+    upcoming(cog, monkeypatch, "testing-in-python")
+
+    await cog.notify_sessions.coro(cog)
+
+    main = channels[1].sent
+    assert main[0] == ("# Sessions starting in 5 minutes:", None)
+    assert main[1][1].title == "Testing in Python"
+    assert main[1][1].url == "https://example.com/schedule/#testing-in-python"
+    assert [content for content, _ in channels[MAIN_ID].sent] == [
+        "# Starting in 5 minutes @ Main Stream"
+    ]
+    assert channels[ACTIVITIES_ID].sent == []
+
+
+async def test_session_in_all_rooms(cog, channels, monkeypatch):
+    upcoming(cog, monkeypatch, "opening-keynote")
+
+    await cog.notify_sessions.coro(cog)
+
+    assert len(channels[1].sent) == 2
+    for channel_id in (MAIN_ID, ACTIVITIES_ID):
+        assert [content for content, _ in channels[channel_id].sent] == [
+            "# Starting in 5 minutes @ all rooms"
+        ]
+
+
+SPRINT_1_ID = 11
+SPRINT_2_ID = 12
+
+
+def _sprint(slug, kind_code, room, discord_id, *, is_content=True):
+    return {
+        "slug": slug,
+        "title": slug.replace("-", " ").title(),
+        "kind": {"code": kind_code, "name": kind_code.title()},
+        "is_content": is_content,
+        "level": "ALL" if is_content else None,
+        "duration_minutes": 30,
+        "slot": {
+            "start": "2026-11-09T15:00:00Z",
+            "end": "2026-11-09T23:00:00Z",
+            "room": {"name": room, "url": None, "discord_id": discord_id},
+        },
+        "presenters": [],
+    }
+
+
+async def load_sprints(cog, channels, *, with_slot_entry=True, slot_entry_id=None):
+    channels.setdefault(SPRINT_1_ID, FakeChannel("sprint-django"))
+    channels.setdefault(SPRINT_2_ID, FakeChannel("sprint-toolkit"))
+    sessions = [
+        _sprint("django-sprint", "SPRINT", "Sprints 1", str(SPRINT_1_ID)),
+        _sprint("toolkit-sprint", "SPRINT", "Sprints 2", str(SPRINT_2_ID)),
+    ]
+    if with_slot_entry:
+        sessions.append(
+            _sprint("sprint-sessions", "OTHER", "Sprint", slot_entry_id, is_content=False)
+        )
+    connector = cog.program_connector
+    connector.sessions_by_day = await connector.parse_schedule({"sessions": sessions})
+
+
+async def test_sprints_post_once_in_main_and_each_in_its_own_channel(cog, channels, monkeypatch):
+    await load_sprints(cog, channels)
+    upcoming(cog, monkeypatch, "sprint-sessions")
+
+    await cog.notify_sessions.coro(cog)
+
+    # one post in the main channel for both sprints
+    main = channels[1].sent
+    assert len(main) == 2
+    assert main[1][1].title == "Sprint Sessions"
+    assert main[1][1].url == "https://example.com/schedule/#sprint-sessions"
+    assert "Django Sprint" in main[1][1].description
+    assert "Toolkit Sprint" in main[1][1].description
+
+    # and each sprint on its own in its project channel
+    [(content, embed)] = channels[SPRINT_1_ID].sent
+    assert content == "# Starting in 5 minutes @ Sprints 1"
+    assert embed.title == "Django Sprint"
+    assert embed.url == "https://example.com/schedule/#django-sprint"
+    assert embed.fields[3].value == "480 minutes"
+    [(content, embed)] = channels[SPRINT_2_ID].sent
+    assert content == "# Starting in 5 minutes @ Sprints 2"
+    assert embed.title == "Toolkit Sprint"
+    assert channels[MAIN_ID].sent == []
+
+
+async def test_sprints_are_not_posted_again_when_the_slot_entry_changes(cog, channels, monkeypatch):
+    await load_sprints(cog, channels)
+    upcoming(cog, monkeypatch, "sprint-sessions")
+    await cog.notify_sessions.coro(cog)
+
+    # the "Sprint Sessions" entry goes away: the combined session has another slug now
+    await load_sprints(cog, channels, with_slot_entry=False)
+    upcoming(cog, monkeypatch, "django-sprint")
+    await cog.notify_sessions.coro(cog)
+
+    assert len(channels[1].sent) == 2
+    assert len(channels[SPRINT_1_ID].sent) == 1
+
+
+async def test_sprints_without_slot_entry_each_post_in_their_own_channel(
+    cog, channels, monkeypatch
+):
+    await load_sprints(cog, channels, with_slot_entry=False)
+    upcoming(cog, monkeypatch, "django-sprint")
+
+    await cog.notify_sessions.coro(cog)
+
+    assert channels[1].sent[1][1].title == "Sprint Sessions"
+    # the combined post takes the first sprint's room, whose channel gets the sprint itself
+    assert [embed.title for _, embed in channels[SPRINT_1_ID].sent] == ["Django Sprint"]
+    assert [embed.title for _, embed in channels[SPRINT_2_ID].sent] == ["Toolkit Sprint"]
+
+
+async def test_sprint_sessions_entry_added_after_a_sprint_was_posted(cog, channels, monkeypatch):
+    channels[SPRINT_1_ID] = FakeChannel("sprint-django")
+    connector = cog.program_connector
+    lone = _sprint("django-sprint", "SPRINT", "Sprints 1", str(SPRINT_1_ID))
+    connector.sessions_by_day = await connector.parse_schedule({"sessions": [lone]})
+    upcoming(cog, monkeypatch, "django-sprint")
+    await cog.notify_sessions.coro(cog)
+    assert len(channels[1].sent) == 2
+
+    # the entry and a second sprint appear: only the new sprint is posted, in its channel
+    await load_sprints(cog, channels)
+    upcoming(cog, monkeypatch, "sprint-sessions")
+    await cog.notify_sessions.coro(cog)
+    await cog.notify_sessions.coro(cog)
+
+    assert len(channels[1].sent) == 2
+    assert len(channels[SPRINT_1_ID].sent) == 1
+    assert [embed.title for _, embed in channels[SPRINT_2_ID].sent] == ["Toolkit Sprint"]
+
+
+async def test_sprint_sessions_room_with_a_sprints_channel_posts_there_once(
+    cog, channels, monkeypatch
+):
+    await load_sprints(cog, channels, slot_entry_id=str(SPRINT_1_ID))
+    upcoming(cog, monkeypatch, "sprint-sessions")
+
+    await cog.notify_sessions.coro(cog)
+
+    assert [embed.title for _, embed in channels[SPRINT_1_ID].sent] == ["Django Sprint"]
+
+
+async def test_sprint_sessions_room_with_its_own_channel_gets_the_combined_post(
+    cog, channels, monkeypatch
+):
+    channels[13] = FakeChannel("sprints")
+    await load_sprints(cog, channels, slot_entry_id="13")
+    upcoming(cog, monkeypatch, "sprint-sessions")
+
+    await cog.notify_sessions.coro(cog)
+
+    assert channels[13].sent[0][0] == "# Starting in 5 minutes @ Sprint"
+    assert [embed.title for _, embed in channels[13].sent] == ["Sprint Sessions"]
+    assert len(channels[SPRINT_1_ID].sent) == 1
+
+
+async def test_sprint_without_a_channel_does_not_stop_the_others(cog, channels, monkeypatch):
+    await load_sprints(cog, channels)
+    del channels[SPRINT_1_ID]
+    upcoming(cog, monkeypatch, "sprint-sessions")
+
+    await cog.notify_sessions.coro(cog)
+
+    assert len(channels[SPRINT_2_ID].sent) == 1
+
+
+async def test_sprint_without_a_room_does_not_stop_the_others(cog, channels, monkeypatch):
+    await load_sprints(cog, channels)
+    sprint_sessions = upcoming(cog, monkeypatch, "sprint-sessions")[0]
+    sprint_sessions.sprints[0].slot.room = None
+
+    await cog.notify_sessions.coro(cog)
+
+    assert channels[SPRINT_1_ID].sent == []
+    assert len(channels[SPRINT_2_ID].sent) == 1
+
+
+class NoPermissionChannel(FakeChannel):
+    async def send(self, content=None, embed=None) -> None:  # noqa: ARG002 (unused argument)
+        response = type("Response", (), {"status": 403, "reason": "Forbidden"})()
+        raise Forbidden(response, "Missing Permissions")
+
+
+async def test_channel_the_bot_cannot_post_in_does_not_stop_the_others(
+    cog, channels, monkeypatch, caplog
+):
+    await load_sprints(cog, channels)
+    channels[SPRINT_1_ID] = NoPermissionChannel("sprint-django")
+    upcoming(cog, monkeypatch, "sprint-sessions")
+
+    await cog.notify_sessions.coro(cog)
+    await cog.notify_sessions.coro(cog)
+
+    assert "Could not post in Discord channel 11 for room 'Sprints 1'" in caplog.text
+    assert len(channels[SPRINT_2_ID].sent) == 1
+    assert len(channels[1].sent) == 2
+
+
+async def test_channel_that_takes_no_messages_is_skipped(cog, channels, monkeypatch, caplog):
+    await load_sprints(cog, channels)
+    channels[SPRINT_1_ID] = object()  # a category has no send()
+    upcoming(cog, monkeypatch, "sprint-sessions")
+
+    await cog.notify_sessions.coro(cog)
+
+    assert "Discord channel 11 for room 'Sprints 1' takes no messages" in caplog.text
+    assert len(channels[SPRINT_2_ID].sent) == 1
+
+
+async def test_session_in_all_rooms_is_not_posted_in_sprint_channels(cog, channels, monkeypatch):
+    await load_sprints(cog, channels)
+    connector = cog.program_connector
+    with mock_schedule_file.open() as f:
+        keynote_day = await connector.parse_schedule(json.load(f))
+    connector.sessions_by_day.update(keynote_day)
+    upcoming(cog, monkeypatch, "opening-keynote")
+
+    await cog.notify_sessions.coro(cog)
+    await cog.purge_all_room_channels()
+
+    assert len(channels[MAIN_ID].sent) == 1
+    assert channels[SPRINT_1_ID].sent == []
+    assert not channels[SPRINT_1_ID].purged
+    assert channels[MAIN_ID].purged
+
+
+async def test_nothing_upcoming(cog, channels, monkeypatch):
+    upcoming(cog, monkeypatch)
+
+    await cog.notify_sessions.coro(cog)
+
+    assert channels[1].sent == []
+
+
+async def test_edited_session_is_not_posted_again(cog, channels, monkeypatch):
+    sessions = upcoming(cog, monkeypatch, "testing-in-python")
+    await cog.notify_sessions.coro(cog)
+
+    edited = sessions[0].model_copy(update={"youtube_url": "https://youtube.com/watch?v=x"})
+
+    async def get_upcoming_sessions():
+        return [edited]
+
+    monkeypatch.setattr(cog.program_connector, "get_upcoming_sessions", get_upcoming_sessions)
+    await cog.notify_sessions.coro(cog)
+
+    assert len(channels[MAIN_ID].sent) == 1
+
+
+async def test_room_with_a_bad_id_is_skipped(cog, channels, monkeypatch):
+    sessions = upcoming(cog, monkeypatch, "testing-in-python", "intro-to-pandas")
+    sessions[0].slot.room.discord_id = "main-stream"
+
+    await cog.notify_sessions.coro(cog)
+
+    assert channels[MAIN_ID].sent == []
+    assert len(channels[ACTIVITIES_ID].sent) == 1
+    assert len(channels[1].sent) == 3
+
+
+@pytest.mark.parametrize(
+    ("discord_id", "reason"),
+    [(None, "No Discord channel id"), ("42", "not found"), ("main-stream", "not a number")],
+)
+def test_get_room_channel_missing(cog, caplog, discord_id, reason):
+    assert cog._get_room_channel(Room(name="Main Stream", discord_id=discord_id)) is None
+    assert reason in caplog.text
+
+
+def test_get_room_channel(cog, channels):
+    room = Room(name="Main Stream", discord_id=str(MAIN_ID))
+    assert cog._get_room_channel(room) is channels[MAIN_ID]
+
+
+async def test_purge_all_room_channels(cog, channels):
+    await cog.purge_all_room_channels()
+
+    assert channels[MAIN_ID].purged
+    assert channels[ACTIVITIES_ID].purged
+    assert not channels[1].purged
+
+
+async def test_purge_fetches_the_schedule_first(cog, channels, monkeypatch):
+    loaded = cog.program_connector.sessions_by_day
+    cog.program_connector.sessions_by_day = None
+
+    async def fetch_schedule():
+        cog.program_connector.sessions_by_day = loaded
+
+    monkeypatch.setattr(cog.program_connector, "fetch_schedule", fetch_schedule)
+    await cog.purge_all_room_channels()
+
+    assert channels[MAIN_ID].purged
+
+
+def test_session_url_without_config(cog):
+    cog.config.session_url = None
+    session = next(iter(cog.program_connector.sessions_by_day.values()))[0]
+    assert cog._session_url(session) is None
+
+
+async def test_refresh_interval(channels, config, monkeypatch):
+    cog = ProgramNotificationsCog(
+        FakeBot(channels), config, "pyladiescon-2026", refresh_minutes=2.5
+    )
+
+    async def fetch_schedule():
+        pass
+
+    monkeypatch.setattr(cog.program_connector, "fetch_schedule", fetch_schedule)
+    await cog.cog_load()
+    try:
+        assert cog.fetch_schedule.minutes == 2.5
+    finally:
+        cog.fetch_schedule.cancel()
+
+
+def _log_lines(caplog):
+    return [record.getMessage() for record in caplog.records]
+
+
+async def test_log_channels_names_each_rooms_channel(cog, caplog):
+    caplog.set_level("INFO")
+    cog.log_channels()
+
+    lines = _log_lines(caplog)
+    assert "Main notifications post in #session-notifications" in lines
+    assert "Room 'Main Stream' posts in #main-stream" in lines
+    assert "Room 'Activities & Open Spaces' posts in #activities-open-spaces" in lines
+
+
+async def test_log_channels_includes_sprint_rooms(cog, channels, caplog):
+    await load_sprints(cog, channels, slot_entry_id=None)
+    caplog.set_level("INFO")
+    cog.log_channels()
+
+    lines = _log_lines(caplog)
+    assert "Room 'Sprints 1' posts in #sprint-django" in lines
+    assert "Room 'Sprints 2' posts in #sprint-toolkit" in lines
+    assert "No Discord channel id set for room 'Sprint'" in lines
+
+
+async def test_log_channels_warns_about_missing_permissions(cog, channels, caplog):
+    channels[MAIN_ID] = FakeChannel("main-stream", "send_messages", "embed_links")
+    caplog.set_level("INFO")
+    cog.log_channels()
+
+    lines = _log_lines(caplog)
+    assert (
+        "Room 'Main Stream' posts in #main-stream, "
+        "but the bot lacks send_messages, embed_links there"
+    ) in lines
+    assert "Room 'Activities & Open Spaces' posts in #activities-open-spaces" in lines
+
+
+async def test_log_channels_warns_about_channels_not_found(cog, channels, caplog):
+    del channels[1]
+    del channels[ACTIVITIES_ID]
+    cog.log_channels()
+
+    lines = _log_lines(caplog)
+    assert "Main notification channel #session-notifications not found" in lines
+    assert f"Discord channel {ACTIVITIES_ID} for room 'Activities & Open Spaces' not found" in lines
+
+
+async def test_log_channels_again_only_when_an_id_changes(cog, channels, caplog):
+    caplog.set_level("INFO")
+    cog.log_channels()
+    caplog.clear()
+
+    cog.log_channels()
+    assert caplog.records == []
+
+    channels[99] = FakeChannel("new-main-stage")
+    for sessions in cog.program_connector.sessions_by_day.values():
+        for session in sessions:
+            if session.room is not None and session.room.name == "Main Stream":
+                session.room.discord_id = "99"
+    cog.log_channels()
+
+    lines = _log_lines(caplog)
+    assert "Room 'Main Stream' posts in #new-main-stage" in lines
+    assert not any("Main notifications" in line for line in lines)
+
+
+@pytest.mark.parametrize("ready", [True, False])
+async def test_fetch_schedule_logs_channels_once_ready(cog, monkeypatch, caplog, ready):
+    async def fetch_schedule():
+        pass
+
+    monkeypatch.setattr(cog.program_connector, "fetch_schedule", fetch_schedule)
+    cog.bot.ready = ready
+    caplog.set_level("INFO")
+    await cog.fetch_schedule.coro(cog)
+
+    assert ("Room 'Main Stream' posts in #main-stream" in _log_lines(caplog)) is ready
+
+
+async def test_on_ready_logs_channels(cog, monkeypatch, caplog):
+    monkeypatch.setattr(cog.notify_sessions, "start", lambda: None)
+    caplog.set_level("INFO")
+    await cog.on_ready()
+
+    assert "Room 'Main Stream' posts in #main-stream" in _log_lines(caplog)
+
+
+class FakeForum:
+    """A forum or category channel: the bot can see it, but not post in it."""
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+
+
+class FakeThread(Thread):
+    def __init__(self, name: str, *missing_permissions: str) -> None:
+        self._name = name
+        self.permissions = FakePermissions(*missing_permissions)
+
+    @property
+    def name(self) -> str:
+        return self._name
+
+    @property
+    def guild(self) -> FakeGuild:
+        return FakeGuild()
+
+    def permissions_for(self, member) -> FakePermissions:
+        assert member is FakeGuild.me
+        return self.permissions
+
+
+async def test_log_channels_warns_about_a_channel_that_takes_no_messages(cog, channels, caplog):
+    channels[MAIN_ID] = FakeForum("main-forum")
+    cog.log_channels()
+
+    assert "Room 'Main Stream' posts in #main-forum, but it takes no messages" in _log_lines(caplog)
+
+
+async def test_log_channels_checks_sending_in_threads_for_a_thread(cog, channels, caplog):
+    # a thread can allow send_messages and still not let the bot post
+    channels[MAIN_ID] = FakeThread("main-thread", "send_messages_in_threads")
+    cog.log_channels()
+
+    assert (
+        "Room 'Main Stream' posts in #main-thread, but the bot lacks send_messages_in_threads there"
+    ) in _log_lines(caplog)
+
+
+async def test_log_channels_failure_does_not_stop_the_bot(cog, monkeypatch, caplog):
+    def get_all_rooms():
+        raise ClientException("Parent channel not found")
+
+    monkeypatch.setattr(cog.program_connector, "get_all_rooms", get_all_rooms)
+    cog.log_channels()
+
+    assert "Could not check the rooms' Discord channels" in _log_lines(caplog)
+
+
+async def test_on_ready_fetches_the_schedule_before_logging(cog, monkeypatch, caplog):
+    loaded = cog.program_connector.sessions_by_day
+    cog.program_connector.sessions_by_day = None
+
+    async def fetch_schedule():
+        cog.program_connector.sessions_by_day = loaded
+
+    monkeypatch.setattr(cog.program_connector, "fetch_schedule", fetch_schedule)
+    monkeypatch.setattr(cog.notify_sessions, "start", lambda: None)
+    caplog.set_level("INFO")
+    await cog.on_ready()
+
+    assert "Room 'Main Stream' posts in #main-stream" in _log_lines(caplog)
+
+
+def test_get_all_rooms_keeps_rooms_that_share_a_name(cog):
+    sessions = next(iter(cog.program_connector.sessions_by_day.values()))
+    first = next(s for s in sessions if s.room is not None)
+    twin = first.model_copy(deep=True)
+    twin.slot.room.discord_id = "42"
+    sessions.append(twin)
+
+    ids = [room.discord_id for room in cog.program_connector.get_all_rooms()]
+    assert "42" in ids
+    assert first.room.discord_id in ids

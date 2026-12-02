@@ -9,9 +9,104 @@ from pathlib import Path
 import aiofiles
 import aiohttp
 
-from europython_discord.program_notifications.models import Break, Schedule, Session
+from europython_discord.program_notifications.models import Program, Room, Session
 
 _logger = logging.getLogger(__name__)
+
+_SPRINT_KIND_CODE = "SPRINT"
+_UMBRELLA_KIND_CODE = "OTHER"
+_SPRINTS_TITLE = "Sprint Sessions"
+
+
+def combine_sprints(sessions: list[Session], warned: set | None = None) -> list[Session]:
+    """Replace the sprints of a slot with one session that lists them.
+
+    Sprints run side by side for the whole slot, so the main channel gets one
+    announcement for all of them instead of one each. The combined session takes its
+    title, slug and room from the schedule's own entry for that slot (the portal's
+    "Sprint Sessions" entry, which is not content on its own). The sprints stay on it
+    as ``sprints``, so each can still be posted in its own room's channel.
+
+    A slot with no such entry keeps a single sprint as it is, and combines several
+    under the room and link of the sprint with the first slug, with a warning.
+    ``warned`` holds the slots already warned about, so a caller that parses the
+    program again and again logs each one once.
+    """
+    warned = set() if warned is None else warned
+    sprints_by_slot: dict[tuple, list[Session]] = {}
+    for session in sessions:
+        if session.kind.code == _SPRINT_KIND_CODE:
+            sprints_by_slot.setdefault((session.slot.start, session.slot.end), []).append(session)
+
+    combined = []
+    for session in sessions:
+        if session.kind.code != _SPRINT_KIND_CODE:
+            combined.append(session)
+            continue
+        slot = (session.slot.start, session.slot.end)
+        if session is not sprints_by_slot[slot][0]:
+            continue  # listed in the combined session of the slot's first sprint
+
+        sprints = sprints_by_slot[slot]
+        umbrella = _sprint_sessions_entry(sessions, sprints)
+        if umbrella is None:
+            if len(sprints) == 1:
+                combined.append(session)
+                continue
+            if slot not in warned:
+                warned.add(slot)
+                _logger.warning(
+                    f"No 'Sprint Sessions' entry with the times of the sprints at {session.start}"
+                )
+
+        combined.append(_combined_session(umbrella, sprints))
+    return combined
+
+
+def _combined_session(umbrella: Session | None, sprints: list[Session]) -> Session:
+    """Return one session for these sprints, on the slot's own entry if there is one."""
+    # by slug, so the session does not change with the order the portal lists them in
+    base = umbrella or min(sprints, key=lambda sprint: sprint.slug)
+    presenters = {}
+    for sprint in sprints:
+        for presenter in sprint.presenters:
+            presenters.setdefault(presenter.name, presenter)
+    levels = {sprint.level for sprint in sprints}
+    return base.model_copy(
+        update={
+            "title": umbrella.title if umbrella else _SPRINTS_TITLE,
+            "kind": sprints[0].kind,
+            "is_content": True,
+            "level": levels.pop() if len(levels) == 1 else None,
+            "duration_minutes": None,  # the length of the slot, not of one sprint
+            "summary_md": "",
+            "youtube_url": base.youtube_url
+            or next((s.youtube_url for s in sprints if s.youtube_url), None),
+            "presenters": list(presenters.values()),
+            # a sprint lasts the whole slot, whatever its own duration says
+            "sprints": [sprint.model_copy(update={"duration_minutes": None}) for sprint in sprints],
+        }
+    )
+
+
+def _sprint_sessions_entry(sessions: list[Session], sprints: list[Session]) -> Session | None:
+    """Return the schedule's own entry for the slot of these sprints, if it has one."""
+    slot = (sprints[0].slot.start, sprints[0].slot.end)
+    sprint_rooms = [sprint.room for sprint in sprints]
+    # the slot's own entry is in a room: one without a room is in every room
+    candidates = [
+        other
+        for other in sessions
+        if not other.is_content
+        and other.kind.code != _SPRINT_KIND_CODE
+        and other.room is not None
+        and (other.slot.start, other.slot.end) == slot
+    ]
+    # of several, the one most like "Sprint Sessions": kind Other, in a room of its own
+    candidates.sort(
+        key=lambda other: (other.kind.code != _UMBRELLA_KIND_CODE, other.room in sprint_rooms)
+    )
+    return candidates[0] if candidates else None
 
 
 class ProgramConnector:
@@ -25,7 +120,6 @@ class ProgramConnector:
     ) -> None:
         self._api_url = api_url
         self._cache_file = cache_file
-        self._youtube_config_file = cache_file.parent / "youtube_urls.json"
 
         # time travel parameters for testing
         self._simulated_start_time = simulated_start_time
@@ -35,63 +129,53 @@ class ProgramConnector:
 
         self._fetch_lock = asyncio.Lock()
         self.sessions_by_day: dict[date, list[Session]] | None = None
+        # sprint slots already warned about, as the program is parsed on every fetch
+        self._warned_sprint_slots: set = set()
 
     async def parse_schedule(self, schedule: dict) -> dict[date, list[Session]]:
-        """Parse the schedule data and return a dictionary with the sessions grouped by date."""
-        schedule: Schedule = Schedule.model_validate(schedule)
+        """Parse the portal's sessions and return them grouped by their UTC date.
+
+        Breaks and other non-content slots are left out, and the sprints of a slot
+        are combined into one session.
+        """
+        program: Program = Program.model_validate(schedule)
 
         sessions_by_day = {}
-        for day, day_schedule in schedule.days.items():
-            sessions = []
-            for event in day_schedule.events:
-                if isinstance(event, Break):
-                    continue
-                sessions.append(event)
-            sessions_by_day[day] = sessions
+        for session in combine_sprints(program.sessions, self._warned_sprint_slots):
+            if not session.is_content:
+                continue
+            day = session.start.astimezone(UTC).date()
+            sessions_by_day.setdefault(day, []).append(session)
 
         return sessions_by_day
 
-    async def _load_youtube_url_mappings(self) -> dict[str, str]:
-        """Load YouTube URL mappings from configuration file."""
-        try:
-            async with aiofiles.open(self._youtube_config_file) as f:
-                content = await f.read()
-                return json.loads(content)
-        except FileNotFoundError:
-            _logger.info(f"YouTube URL configuration file not found at {self._youtube_config_file}")
-            return {}
-        except json.JSONDecodeError:
-            _logger.warning(
-                f"Invalid JSON in YouTube URL configuration file {self._youtube_config_file}"
-            )
-            return {}
+    def get_rooms(self) -> list[Room]:
+        """Rooms of the loaded schedule that have a Discord channel.
 
-    async def _enhance_schedule_with_youtube_urls(self, schedule: dict) -> dict:
-        """Add YouTube URLs to schedule events based on session codes.
-
-        Example of youtube_urls.json
-            {
-                "SXMCMY": "https://www.youtube.com/watch?v=123",
-                "9YAHXS": "https://www.youtube.com/watch?v=456",
-        }
+        Sprint rooms are left out: their channels belong to the sprint projects, so a
+        session in all rooms is not posted there and a test run does not purge them.
         """
-        youtube_mappings = await self._load_youtube_url_mappings()
+        rooms = {}
+        for sessions in (self.sessions_by_day or {}).values():
+            for session in sessions:
+                if session.kind.code == _SPRINT_KIND_CODE:
+                    continue
+                if session.room is not None and session.room.discord_id:
+                    rooms.setdefault(session.room.discord_id, session.room)
+        return list(rooms.values())
 
-        if not youtube_mappings:
-            _logger.info("No YouTube URL mappings available")
-            return schedule
-
-        for day_schedule in schedule.get("days", {}).values():
-            for event in day_schedule.get("events", []):
-                session_code = event.get("code")
-                if session_code and session_code in youtube_mappings:
-                    event["youtube_url"] = youtube_mappings[session_code]
-
-        _logger.info("Added YouTube URLs to schedule.")
-        return schedule
+    def get_all_rooms(self) -> list[Room]:
+        """Every room of the loaded schedule, sprint rooms included, by name."""
+        rooms = {}
+        for sessions in (self.sessions_by_day or {}).values():
+            for session in sessions:
+                for room in [session.room, *(sprint.room for sprint in session.sprints)]:
+                    if room is not None:
+                        rooms.setdefault((room.name, room.discord_id or ""), room)
+        return [rooms[key] for key in sorted(rooms)]
 
     async def fetch_schedule(self) -> None:
-        """Fetch schedule data from the Program API and write it to a file as backup."""
+        """Fetch schedule data from the portal API and write it to a file as backup."""
         async with self._fetch_lock:
             try:
                 async with (
@@ -100,8 +184,11 @@ class ProgramConnector:
                 ):
                     response.raise_for_status()
                     schedule = await response.json()
+                # parse before writing, so a payload the bot cannot read never replaces the cache
+                sessions_by_day = await self.parse_schedule(schedule)
 
-            except aiohttp.ClientError as e:
+            # ValueError covers invalid JSON and a payload that fails validation
+            except (aiohttp.ClientError, ValueError) as e:
                 _logger.warning(f"Error fetching schedule: {e}.")
 
                 if self.sessions_by_day is not None:
@@ -114,9 +201,6 @@ class ProgramConnector:
 
             _logger.info("Schedule fetched successfully.")
 
-            # Enhance schedule with YouTube URLs
-            schedule = await self._enhance_schedule_with_youtube_urls(schedule)
-
             # write schedule to file in case the API goes down
             _logger.info(f"Writing schedule to {self._cache_file}...")
             Path(self._cache_file).parent.mkdir(exist_ok=True, parents=True)
@@ -124,7 +208,7 @@ class ProgramConnector:
                 await f.write(json.dumps(schedule, indent=2))
             _logger.info("Schedule written to cache file.")
 
-            self.sessions_by_day = await self.parse_schedule(schedule)
+            self.sessions_by_day = sessions_by_day
             _logger.info("Schedule parsed and loaded.")
 
     async def _get_schedule_from_cache(self) -> dict[date, list[Session]] | None:
@@ -138,6 +222,8 @@ class ProgramConnector:
 
         except FileNotFoundError:
             _logger.exception("Schedule cache file not found and no schedule is already loaded.")
+        except ValueError:
+            _logger.exception("Schedule cache file cannot be read and no schedule is loaded.")
         return None
 
     async def _get_now(self) -> datetime:
@@ -175,6 +261,10 @@ class ProgramConnector:
             _logger.debug(f"Simulated time now: {now}")
 
         sessions = await self.get_sessions_by_date(now.date())
+        # in the last minutes of a UTC day, the next sessions are on the next day
+        soon = (now + timedelta(minutes=5)).date()
+        if soon != now.date():
+            sessions = sessions + await self.get_sessions_by_date(soon)
 
         return [
             session for session in sessions if now < session.start <= now + timedelta(minutes=5)

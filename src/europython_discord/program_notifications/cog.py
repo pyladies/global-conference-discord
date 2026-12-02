@@ -2,24 +2,44 @@ from __future__ import annotations
 
 import logging
 
-from discord import Client, TextChannel
+from discord import Client, Embed, HTTPException, TextChannel, Thread
 from discord.ext import commands, tasks
 from discord.utils import get as discord_get
 
 from europython_discord.program_notifications import session_to_embed
 from europython_discord.program_notifications.config import ProgramNotificationsConfig
+from europython_discord.program_notifications.models import Room, Session
 #from europython_discord.program_notifications.livestream_connector import LivestreamConnector
 from europython_discord.program_notifications.program_connector import ProgramConnector
 
 _logger = logging.getLogger(__name__)
 
+def _posting_problem(channel: TextChannel) -> str | None:
+    """Return why the bot cannot post its announcements in this channel, if it cannot."""
+    if not hasattr(channel, "send"):
+        return "it takes no messages"  # a forum or category channel
+    send = "send_messages_in_threads" if isinstance(channel, Thread) else "send_messages"
+    permissions = channel.permissions_for(channel.guild.me)
+    needed = ("view_channel", send, "embed_links")
+    missing = [name for name in needed if not getattr(permissions, name)]
+    if missing:
+        return f"the bot lacks {', '.join(missing)} there"
+    return None
+
 
 class ProgramNotificationsCog(commands.Cog):
-    def __init__(self, bot: Client, config: ProgramNotificationsConfig) -> None:
+    def __init__(
+        self,
+        bot: Client,
+        config: ProgramNotificationsConfig,
+        conference: str,
+        refresh_minutes: float = 1,
+    ) -> None:
         self.bot = bot
         self.config = config
+        self.refresh_minutes = refresh_minutes
         self.program_connector = ProgramConnector(
-            api_url=self.config.api_url,
+            api_url=f"{self.config.api_base_url.rstrip('/')}/{conference}/sessions/",
             cache_file=self.config.schedule_cache_file,
             simulated_start_time=self.config.simulated_start_time,
             fast_mode=self.config.fast_mode,
@@ -28,10 +48,15 @@ class ProgramNotificationsCog(commands.Cog):
         #self.livestream_connector = LivestreamConnector(self.config.livestream_url_file)
 
         self.notified_sessions = set()
+        # the room ids last logged, to log them again only when the portal changes them
+        self._logged_room_ids: list[tuple[str, str | None]] | None = None
         _logger.info("Cog 'Program Notifications' has been initialized")
 
     @commands.Cog.listener()
     async def on_ready(self) -> None:
+        if self.program_connector.sessions_by_day is None:
+            await self.program_connector.fetch_schedule()
+        self.log_channels()
         if self.config.simulated_start_time:
             _logger.info("Running in simulated time mode.")
             _logger.info("Will purge all room channels to avoid pile-up of test notifications.")
@@ -47,6 +72,7 @@ class ProgramNotificationsCog(commands.Cog):
         _logger.info(
             "Starting the schedule updater and setting the interval for the session notifier..."
         )
+        self.fetch_schedule.change_interval(minutes=self.refresh_minutes)
         self.fetch_schedule.start()
         #self.fetch_livestreams.start()
         self.notify_sessions.change_interval(
@@ -61,10 +87,50 @@ class ProgramNotificationsCog(commands.Cog):
         self.notify_sessions.stop()
         _logger.info("Stopped the schedule updater and the session notifier")
 
-    @tasks.loop(minutes=5)
+    @tasks.loop(minutes=1)
     async def fetch_schedule(self) -> None:
         _logger.info("Starting the periodic schedule update...")
         await self.program_connector.fetch_schedule()
+        # before the bot is ready no channel can be found; on_ready logs them then
+        if self.bot.is_ready():
+            self.log_channels()
+
+    def log_channels(self) -> None:
+        """Log the channel each room posts in, and warn about any it cannot post in.
+
+        Runs when the bot is ready and again whenever a room's Discord id changes in
+        the portal, so the bot's logs show the effect of an edit in the portal. Only
+        a log: a failure here must not stop the notifier or the schedule updates.
+        """
+        try:
+            self._log_channels()
+        except Exception:
+            _logger.exception("Could not check the rooms' Discord channels")
+
+    def _log_channels(self) -> None:
+        rooms = self.program_connector.get_all_rooms()
+        room_ids = [(room.name, room.discord_id) for room in rooms]
+        if room_ids == self._logged_room_ids:
+            return
+        first_time = self._logged_room_ids is None
+        self._logged_room_ids = room_ids
+
+        if first_time:
+            name = self.config.main_notification_channel_name
+            if discord_get(self.bot.get_all_channels(), name=name) is None:
+                _logger.warning(f"Main notification channel #{name} not found")
+            else:
+                _logger.info(f"Main notifications post in #{name}")
+
+        for room in rooms:
+            channel = self._get_room_channel(room)  # warns when there is none
+            if channel is None:
+                continue
+            problem = _posting_problem(channel)
+            if problem:
+                _logger.warning(f"Room {room.name!r} posts in #{channel.name}, but {problem}")
+            else:
+                _logger.info(f"Room {room.name!r} posts in #{channel.name}")
 
     #@tasks.loop(minutes=5)
     #async def fetch_livestreams(self) -> None:
@@ -76,12 +142,20 @@ class ProgramNotificationsCog(commands.Cog):
     async def notify_sessions(self) -> None:
         # determine sessions to send notifications for
         sessions_to_notify = []
+        late_sprints = []
         for session in await self.program_connector.get_upcoming_sessions():
-            if session in self.notified_sessions:
-                continue  # already notified
-            if len(session.rooms) > 1:
-                continue  # announcement or coffee/lunch break
-            sessions_to_notify.append(session)
+            # a combined sprint session also counts as notified through its sprints,
+            # so adding or removing the slot's own entry does not post it again
+            keys = {session.key, *(sprint.key for sprint in session.sprints)}
+            if not keys & self.notified_sessions:
+                sessions_to_notify.append(session)
+                continue
+            # already notified, but a sprint published since then still gets its own post
+            late_sprints += [s for s in session.sprints if s.key not in self.notified_sessions]
+
+        for sprint in late_sprints:
+            self.notified_sessions.add(sprint.key)
+            await self._send_sprint(sprint)
 
         if not sessions_to_notify:
             return
@@ -92,42 +166,96 @@ class ProgramNotificationsCog(commands.Cog):
         await main_notification_channel.send(content="# Sessions starting in 5 minutes:")
 
         for session in sessions_to_notify:
-            room_name = session.rooms[0]
-            room_channel = self._get_room_channel(room_name)
+            # a session without a room, such as a keynote, is in every room
+            rooms = [session.room] if session.room else self.program_connector.get_rooms()
+            room_label = session.room.name if session.room else "all rooms"
 
             # update room's livestream URL
             #livestream_url = await self.livestream_connector.get_livestream_url(
             #    room_name, session.start.date()
             #)
             #embed = session_to_embed.create_session_embed(session, livestream_url)
-            embed = session_to_embed.create_session_embed(session, None)
-
+            embed = session_to_embed.create_session_embed(session, self._session_url(session))
 
             await main_notification_channel.send(embed=embed)
-            if room_channel is not None:
+            # from here on a failure must not post the session again
+            self.notified_sessions.add(session.key)
+            self.notified_sessions.update(sprint.key for sprint in session.sprints)
+
+            # each sprint of a combined sprint session goes to its own channel, and the
+            # combined post stays out of a channel that has a sprint's own post
+            sprint_channels = [await self._send_sprint(sprint) for sprint in session.sprints]
+
+            for room in rooms:
+                room_channel = self._get_room_channel(room)
+                if room_channel is None or room_channel in sprint_channels:
+                    continue
                 #await room_channel.edit(
                 #    topic=f"Livestream: [YouTube]({livestream_url})" if livestream_url else ""
                 #)
-                await room_channel.send(
-                    content=f"# Starting in 5 minutes @ {session.rooms[0]}",
-                    embed=embed,
+                await self._send(
+                    room_channel, room, f"# Starting in 5 minutes @ {room_label}", embed
                 )
 
-            # send session notification message to room and main channel
+    async def _send_sprint(self, sprint: Session) -> TextChannel | None:
+        """Post a sprint in its own room's channel and return that channel."""
+        if sprint.room is None:
+            return None
+        channel = self._get_room_channel(sprint.room)
+        if channel is not None:
+            embed = session_to_embed.create_session_embed(sprint, self._session_url(sprint))
+            await self._send(
+                channel, sprint.room, f"# Starting in 5 minutes @ {sprint.room.name}", embed
+            )
+        return channel
 
-            self.notified_sessions.add(session)
+    async def _send(self, channel: TextChannel, room: Room, content: str, embed: Embed) -> None:
+        """Post in a room's channel.
+
+        A channel the bot cannot post in is skipped with a warning, so that it does
+        not stop the notifications for the other channels.
+        """
+        if not hasattr(channel, "send"):
+            _logger.warning(
+                f"Discord channel {room.discord_id} for room {room.name!r} takes no messages"
+            )
+            return
+        try:
+            await channel.send(content=content, embed=embed)
+        except HTTPException as e:
+            _logger.warning(
+                f"Could not post in Discord channel {room.discord_id} for room {room.name!r}: {e}"
+            )
 
     async def purge_all_room_channels(self) -> None:
         _logger.info("Purging all room channels...")
-        for channel_name in self.config.rooms_to_channel_names.values():
-            channel = discord_get(self.bot.get_all_channels(), name=channel_name)
-            await channel.purge()
+        if self.program_connector.sessions_by_day is None:
+            await self.program_connector.fetch_schedule()
+        for room in self.program_connector.get_rooms():
+            channel = self._get_room_channel(room)
+            if channel is not None:
+                await channel.purge()
         _logger.info("Purged all room channels.")
 
-    def _get_room_channel(self, room_name: str) -> TextChannel | None:
-        channel_name = self.config.rooms_to_channel_names.get(room_name)
-        if channel_name is None:
-            _logger.warning(f"No notification channel configured for room {room_name!r}")
+    def _get_room_channel(self, room: Room) -> TextChannel | None:
+        if not room.discord_id:
+            _logger.warning(f"No Discord channel id set for room {room.name!r}")
             return None
 
-        return discord_get(self.bot.get_all_channels(), name=channel_name)
+        try:
+            channel_id = int(room.discord_id)
+        except ValueError:
+            _logger.warning(
+                f"Discord id {room.discord_id!r} for room {room.name!r} is not a number"
+            )
+            return None
+
+        channel = self.bot.get_channel(channel_id)
+        if channel is None:
+            _logger.warning(f"Discord channel {room.discord_id} for room {room.name!r} not found")
+        return channel
+
+    def _session_url(self, session: Session) -> str | None:
+        if self.config.session_url is None:
+            return None
+        return self.config.session_url.format(slug=session.slug)
