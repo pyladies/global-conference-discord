@@ -209,7 +209,8 @@ What to expect:
 * The "Stream" field of an announcement links to the room's channel. Discord shows the link to
   anyone who can see that channel, also when it is on another server: for a room with the id of a
   channel on the conference server, someone who is on that server sees its name and can click
-  through. For a room with no id the field shows the room's name.
+  through. For a room with no id the field shows the room's name. In the combined "Sprint
+  Sessions" post, each sprint in the list has the link to its own channel.
 * To try the room and sprint channels, put a test channel's id on the room in the portal for the
   time of the dry run, and set it back afterwards. The portal is the live source for the
   production bot, so only do this while that bot is not running. The bot does not clear sprint

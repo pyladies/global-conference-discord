@@ -84,8 +84,11 @@ def test_embed_description_lists_sprints(session: Session) -> None:
 
     embed = session_to_embed.create_session_embed(session, None)
 
-    # each sprint links to its own channel, when its room has one
-    sprint_list = "- **Contribute to \\*Django\\*** with Tim in <#11>\n- **Organizers Toolkit**"
+    # each sprint links to its own channel, or names its room when that has no channel
+    sprint_list = (
+        "- **Contribute to \\*Django\\*** with Tim in <#11>\n"
+        "- **Organizers Toolkit** in Sprint-Toolkit"
+    )
     assert embed.description == sprint_list
 
     embed = session_to_embed.create_session_embed(session, SESSION_URL)
@@ -220,6 +223,33 @@ def test_embed_fields_room_borrowed_from_a_sprint(session: Session) -> None:
     assert embed.fields[1].name == "Stream"
     assert embed.fields[1].value == "See the list above"
     assert embed.description.startswith("- **Django** in <#11>\n- **Toolkit** in <#12>")
+
+
+def test_embed_fields_room_borrowed_from_a_sprint_without_channel(session: Session) -> None:
+    """Test the list names each sprint's room when the rooms have no channel id."""
+    django = _sprint(session, "Django", Room(name="Sprint-Django"))
+    toolkit = _sprint(session, "Toolkit", Room(name="Sprint_Toolkit", discord_id=str(2**64)))
+    session.slot.room = django.room
+    session.sprints = [django, toolkit]
+    embed = session_to_embed.create_session_embed(session, None)
+    assert embed.fields[1].value == "See the list above"
+    assert embed.description == "- **Django** in Sprint-Django\n- **Toolkit** in Sprint\\_Toolkit"
+
+
+def test_embed_fields_all_rooms_for_sprints_without_rooms(session: Session) -> None:
+    """Test the 'Stream' field still says all rooms for sprints that have no room."""
+    session.slot.room = None
+    session.sprints = [session.model_copy(update={"title": "Django"})]
+    embed = session_to_embed.create_session_embed(session, None)
+    assert embed.fields[1].value == "All rooms"
+    assert embed.description == "- **Django** with Jane Doe, John Doe"
+
+
+def test_embed_fields_room_largest_id(session: Session) -> None:
+    """Test the 'Stream' field links to a channel with the largest id Discord can give."""
+    session.slot.room = Room(name="Main Stream", discord_id=str(2**64 - 1))
+    embed = session_to_embed.create_session_embed(session, SESSION_URL)
+    assert embed.fields[1].value == f"<#{2**64 - 1}>"
 
 
 def test_embed_fields_room_name_escaped(session: Session) -> None:

@@ -102,7 +102,7 @@ def _format_sprint(sprint: Session) -> str:
     if sprint.presenters:
         leads = ", ".join(escape_markdown(presenter.name) for presenter in sprint.presenters)
         line += f" with {leads}"
-    if sprint.room and sprint.room.channel_id:
+    if sprint.room:
         line += f" in {_format_room(sprint.room)}"
     return line
 
@@ -131,12 +131,13 @@ def _format_stream(session: Session) -> str:
 
     A combined sprint session with no entry of its own on the schedule borrows the room
     of one of its sprints. Linking to that room would look as if it hosted them all, so
-    the field points to the list of sprints, which has each sprint's channel.
+    for a session in the room of one of its sprints the field points to the list of
+    sprints, which has the room of each.
 
     :param session: The session
     :return: The session's room, or a pointer to the list of its sprints
     """
-    if session.room in [sprint.room for sprint in session.sprints]:
+    if session.room and session.room in [sprint.room for sprint in session.sprints]:
         return _STREAM_OF_SPRINTS
     return _format_room(session.room)
 
