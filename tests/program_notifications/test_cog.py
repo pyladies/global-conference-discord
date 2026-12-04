@@ -874,3 +874,12 @@ async def test_lost_connection_to_a_room_channel_does_not_stop_the_others(
 
     assert "Could not post in Discord channel" in caplog.text
     assert len(channels[ACTIVITIES_ID].sent) == 1
+
+
+async def test_purge_includes_the_channels_of_kinds(workshops_cog, channels):
+    channels[WORKSHOPS_ID + 1] = FakeForum("workshops")  # has no purge()
+
+    await workshops_cog.purge_all_room_channels()
+
+    assert channels[WORKSHOPS_ID].purged
+    assert not channels[1].purged

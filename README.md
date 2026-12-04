@@ -170,8 +170,9 @@ program from the portal.
 
 > [!WARNING]
 > Do the dry run on a test server with a test bot token, never on the conference server. In
-> simulated time the bot deletes the recent messages in the room channels when it starts, and its
-> announcements look like real ones.
+> simulated time the bot deletes the recent messages in the room channels and in the channel of
+> each session type, such as `workshops`, when it starts, and its announcements look like real
+> ones.
 
 1. Set up a test server and bot as described above. The server needs the channel named in
    `main_notification_channel_name` of [test-config.toml](./test-config.toml).

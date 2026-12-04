@@ -352,6 +352,11 @@ class ProgramNotificationsCog(commands.Cog):
             channel = self._get_room_channel(room)
             if channel is not None:
                 await channel.purge()
+        # the channels of session types as well, so that test posts do not pile up there
+        for kind in self.config.kind_channel_names:
+            channel = self._get_kind_channel(kind)
+            if channel is not None and _is_text_channel(channel):
+                await channel.purge()
         _logger.info("Purged all room channels.")
 
     def _get_room_channel(self, room: Room) -> TextChannel | None:
