@@ -656,7 +656,7 @@ async def test_kind_channel_not_found_posts_in_the_room(
     "failing",
     [
         (NoPermissionChannel("workshops"), "Could not post in #workshops for WORKSHOP sessions"),
-        (FakeForum("workshops"), "Channel #workshops for WORKSHOP sessions is not a text channel"),
+        (FakeForum("workshops"), "Channel #workshops for WORKSHOP sessions: it is not a text channel"),
     ],
 )
 async def test_kind_channel_failing_posts_in_the_room(
@@ -738,3 +738,104 @@ async def test_log_channels_warns_about_a_kind_channel_that_is_no_text_channel(
     assert "WORKSHOP sessions post in #workshops, but it is not a text channel" in _log_lines(
         caplog
     )
+
+
+class LostConnectionChannel(FakeChannel):
+    async def send(self, content=None, embed=None) -> None:  # noqa: ARG002 (unused argument)
+        raise ConnectionError("Connection lost")
+
+
+@pytest.mark.parametrize(
+    "failing",
+    [
+        (LostConnectionChannel("workshops"), "Could not post in #workshops for WORKSHOP sessions"),
+        (FakeChannel("workshops", "embed_links"), "the bot lacks embed_links there"),
+    ],
+)
+async def test_kind_channel_that_would_lose_the_post_posts_in_the_room(
+    workshops_cog, channels, monkeypatch, caplog, failing
+):
+    channels[WORKSHOPS_ID], warning = failing
+    upcoming(workshops_cog, monkeypatch, "intro-to-pandas", "testing-in-python")
+
+    await workshops_cog.notify_sessions.coro(workshops_cog)
+    await workshops_cog.notify_sessions.coro(workshops_cog)
+
+    assert warning in caplog.text
+    assert channels[WORKSHOPS_ID].sent == []
+    # announced once, in its room's channel, and the later session is not held up
+    assert len(channels[ACTIVITIES_ID].sent) == 1
+    assert len(channels[MAIN_ID].sent) == 1
+
+
+@pytest.mark.parametrize("configured", ["#workshops", "Workshops", " #WORKSHOPS "])
+async def test_kind_channel_name_with_hash_or_capitals(
+    workshops_cog, channels, monkeypatch, configured
+):
+    workshops_cog.config.kind_channel_names = {"WORKSHOP": configured}
+    upcoming(workshops_cog, monkeypatch, "intro-to-pandas")
+
+    await workshops_cog.notify_sessions.coro(workshops_cog)
+
+    assert len(channels[WORKSHOPS_ID].sent) == 1
+
+
+async def test_log_channels_warns_about_a_type_no_session_has(workshops_cog, caplog):
+    workshops_cog.config.kind_channel_names = {"WORKSHOPS": "workshops"}
+    workshops_cog.log_channels()
+
+    assert "No session in the program has the type WORKSHOPS" in _log_lines(caplog)
+
+
+async def test_sprint_is_not_posted_twice_in_a_channel_of_its_type(cog, channels, monkeypatch):
+    await load_sprints(cog, channels, slot_entry_id="13")
+    channels[13] = FakeChannel("sprints-general")
+    # the channel for all sprints is also the channel of one sprint
+    cog.config.kind_channel_names = {"SPRINT": "sprint-django"}
+    upcoming(cog, monkeypatch, "sprint-sessions")
+
+    await cog.notify_sessions.coro(cog)
+
+    assert [embed.title for _, embed in channels[SPRINT_1_ID].sent] == ["Django Sprint"]
+    assert channels[13].sent == []
+
+
+async def test_missing_main_channel_does_not_stop_the_room_channels(
+    cog, channels, monkeypatch, caplog
+):
+    del channels[1]
+    upcoming(cog, monkeypatch, "testing-in-python", "intro-to-pandas")
+
+    await cog.notify_sessions.coro(cog)
+    await cog.notify_sessions.coro(cog)
+
+    assert "Main notification channel #session-notifications not found" in caplog.text
+    assert len(channels[MAIN_ID].sent) == 1
+    assert len(channels[ACTIVITIES_ID].sent) == 1
+
+
+@pytest.mark.parametrize("channel_class", [NoPermissionChannel, LostConnectionChannel])
+async def test_failing_main_channel_does_not_stop_the_room_channels(
+    cog, channels, monkeypatch, caplog, channel_class
+):
+    channels[1] = channel_class("session-notifications")
+    upcoming(cog, monkeypatch, "testing-in-python", "intro-to-pandas")
+
+    await cog.notify_sessions.coro(cog)
+    await cog.notify_sessions.coro(cog)
+
+    assert "Could not post in the main notification channel #session-notifications" in caplog.text
+    assert len(channels[MAIN_ID].sent) == 1
+    assert len(channels[ACTIVITIES_ID].sent) == 1
+
+
+async def test_lost_connection_to_a_room_channel_does_not_stop_the_others(
+    cog, channels, monkeypatch, caplog
+):
+    channels[MAIN_ID] = LostConnectionChannel("main-stream")
+    upcoming(cog, monkeypatch, "testing-in-python", "intro-to-pandas")
+
+    await cog.notify_sessions.coro(cog)
+
+    assert "Could not post in Discord channel" in caplog.text
+    assert len(channels[ACTIVITIES_ID].sent) == 1

@@ -32,6 +32,12 @@ def _is_text_channel(channel: object) -> bool:
     return hasattr(channel, "send") and not isinstance(channel, (VoiceChannel, StageChannel))
 
 
+def _same_channel_name(configured: str, channel: object) -> bool:
+    """Return whether a channel has the name the config gives, with or without # or capitals."""
+    name = getattr(channel, "name", None)
+    return name is not None and name.casefold() == configured.strip().lstrip("#").casefold()
+
+
 class ProgramNotificationsCog(commands.Cog):
     def __init__(
         self,
@@ -166,10 +172,7 @@ class ProgramNotificationsCog(commands.Cog):
         if not sessions_to_notify:
             return
 
-        main_notification_channel = discord_get(
-            self.bot.get_all_channels(), name=self.config.main_notification_channel_name
-        )
-        await main_notification_channel.send(content="# Sessions starting in 5 minutes:")
+        await self._send_to_main_channel(content="# Sessions starting in 5 minutes:")
 
         for session in sessions_to_notify:
             # a session without a room, such as a keynote, is in every room
@@ -183,7 +186,7 @@ class ProgramNotificationsCog(commands.Cog):
             #embed = session_to_embed.create_session_embed(session, livestream_url)
             embed = session_to_embed.create_session_embed(session, self._session_url(session))
 
-            await main_notification_channel.send(embed=embed)
+            await self._send_to_main_channel(embed=embed)
             # from here on a failure must not post the session again
             self.notified_sessions.add(session.key)
             self.notified_sessions.update(sprint.key for sprint in session.sprints)
@@ -194,7 +197,7 @@ class ProgramNotificationsCog(commands.Cog):
 
             # a session of a type with a channel of its own is announced there, and in
             # its room's channel only when that fails
-            if await self._send_to_kind_channel(session, embed):
+            if await self._send_to_kind_channel(session, embed, sprint_channels):
                 continue
 
             for room in rooms:
@@ -210,11 +213,17 @@ class ProgramNotificationsCog(commands.Cog):
 
     def _log_kind_channels(self) -> None:
         """Log the channel each session type posts in, and warn about any it cannot post in."""
-        for kind, name in self.config.kind_channel_names.items():
+        days = (self.program_connector.sessions_by_day or {}).values()
+        sessions = [session for day in days for session in day]
+        kinds = {s.kind.code for session in sessions for s in (session, *session.sprints)}
+        for kind in self.config.kind_channel_names:
+            if sessions and kind not in kinds:
+                # most likely a typo in the config: its channel would never get a post
+                _logger.warning(f"No session in the program has the type {kind}")
             channel = self._get_kind_channel(kind)  # warns when there is none
             if channel is None:
                 continue
-            where = f"{kind} sessions post in #{name}"
+            where = f"{kind} sessions post in #{channel.name}"
             if not _is_text_channel(channel):
                 _logger.warning(f"{where}, but it is not a text channel")
                 continue
@@ -233,32 +242,62 @@ class ProgramNotificationsCog(commands.Cog):
         name = self.config.kind_channel_names.get(kind)
         if name is None:
             return None
-        named = [c for c in self.bot.get_all_channels() if getattr(c, "name", None) == name]
+        named = [c for c in self.bot.get_all_channels() if _same_channel_name(name, c)]
         if not named:
             _logger.warning(
-                f"Channel #{name} for {kind} sessions not found, they post in their rooms' channels"
+                f"Channel #{name.strip().lstrip('#')} for {kind} sessions not found, "
+                "they post in their rooms' channels"
             )
             return None
         return next((c for c in named if _is_text_channel(c)), named[0])
 
-    async def _send_to_kind_channel(self, session: Session, embed: Embed) -> bool:
-        """Post a session in the channel of its type and return whether that worked."""
+    async def _send_to_main_channel(self, **message: str | Embed) -> None:
+        """Post in the main notification channel.
+
+        A missing channel or a failed post is logged and does not stop the notifier:
+        the room and type channels still get their posts.
+        """
+        name = self.config.main_notification_channel_name
+        channel = discord_get(self.bot.get_all_channels(), name=name)
+        if channel is None:
+            _logger.warning(f"Main notification channel #{name} not found")
+            return
+        try:
+            await channel.send(**message)
+        except Exception:
+            _logger.exception(f"Could not post in the main notification channel #{name}")
+
+    async def _send_to_kind_channel(
+        self, session: Session, embed: Embed, sprint_channels: list[TextChannel | None]
+    ) -> bool:
+        """Post a session in the channel of its type and return whether it is announced there.
+
+        Whatever goes wrong, the answer is False, so that the session is announced in
+        its room's channel. A channel that already has a sprint's own post counts as
+        announced, as it does for a room's channel.
+        """
         kind = session.kind.code
         channel = self._get_kind_channel(kind)
         if channel is None:
             return False
+        if channel in sprint_channels:
+            return True
+        where = f"#{channel.name} for {kind} sessions"
         fallback = "posting in the room's channel"
-        if not _is_text_channel(channel):
-            _logger.warning(
-                f"Channel #{channel.name} for {kind} sessions is not a text channel, {fallback}"
-            )
+        # without embed_links Discord takes the post and drops the session's details
+        not_text = "it is not a text channel"
+        problem = _posting_problem(channel) if _is_text_channel(channel) else not_text
+        if problem:
+            _logger.warning(f"Channel {where}: {problem}, {fallback}")
             return False
         try:
             await channel.send(content=f"# {session.kind.name} starting in 5 minutes:", embed=embed)
         except HTTPException as e:
-            _logger.warning(
-                f"Could not post in #{channel.name} for {kind} sessions, {fallback}: {e}"
-            )
+            _logger.warning(f"Could not post in {where}, {fallback}: {e}")
+            return False
+        except Exception:
+            # such as a lost connection: the session is marked as announced by now
+            _logger.exception(f"Could not post in {where}, {fallback}")
             return False
         return True
 
@@ -285,12 +324,14 @@ class ProgramNotificationsCog(commands.Cog):
                 f"Discord channel {room.discord_id} for room {room.name!r} takes no messages"
             )
             return
+        where = f"Discord channel {room.discord_id} for room {room.name!r}"
         try:
             await channel.send(content=content, embed=embed)
         except HTTPException as e:
-            _logger.warning(
-                f"Could not post in Discord channel {room.discord_id} for room {room.name!r}: {e}"
-            )
+            _logger.warning(f"Could not post in {where}: {e}")
+        except Exception:
+            # such as a lost connection: the other channels and sessions still get their posts
+            _logger.exception(f"Could not post in {where}")
 
     async def purge_all_room_channels(self) -> None:
         _logger.info("Purging all room channels...")
