@@ -236,19 +236,27 @@ def test_embed_fields_duration_from_slot(session: Session) -> None:
     assert embed.fields[3].value == "45 minutes"
 
 
-def test_embed_fields_livestream_empty(session: Session) -> None:
-    """Test the 'Livestream' field of the embed."""
+@pytest.mark.parametrize("youtube_url", [None, ""])
+def test_embed_fields_no_livestream(session: Session, youtube_url: str | None) -> None:
+    """Test the embed has no 'Livestream' field for a session without a YouTube link."""
+    session.youtube_url = youtube_url
     embed = session_to_embed.create_session_embed(session, SESSION_URL)
-    assert embed.fields[4].name == "Livestream"
-    assert embed.fields[4].value == _FIELD_VALUE_EMPTY
+    assert [field.name for field in embed.fields] == [
+        "Start Time",
+        "Stream",
+        "Type",
+        "Duration",
+        "Level",
+    ]
 
 
 def test_embed_fields_livestream_url(session: Session) -> None:
-    """Test the 'Livestream' field of the embed."""
+    """Test the 'Livestream' field of the embed, which comes last."""
     session.youtube_url = "https://livestream.url"
     embed = session_to_embed.create_session_embed(session, SESSION_URL)
-    assert embed.fields[4].name == "Livestream"
-    assert embed.fields[4].value == "[YouTube](https://livestream.url)"
+    assert len(embed.fields) == 6
+    assert embed.fields[5].name == "Livestream"
+    assert embed.fields[5].value == "[YouTube](https://livestream.url)"
 
 
 @pytest.mark.parametrize(
@@ -265,8 +273,8 @@ def test_embed_fields_level(session: Session, level: str | None, expected: str) 
     """Test the 'Level' field of the embed."""
     session.level = level
     embed = session_to_embed.create_session_embed(session, SESSION_URL)
-    assert embed.fields[5].name == "Level"
-    assert embed.fields[5].value == expected
+    assert embed.fields[4].name == "Level"
+    assert embed.fields[4].value == expected
 
 
 def test_create_author_from_presenters(session: Session) -> None:
