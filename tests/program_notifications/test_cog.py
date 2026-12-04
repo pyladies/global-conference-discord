@@ -4,9 +4,9 @@ import json
 from pathlib import Path
 
 import pytest
-from discord import ClientException, Forbidden, Thread
+from discord import ClientException, Forbidden, Thread, VoiceChannel
 
-from europython_discord.program_notifications.cog import ProgramNotificationsCog
+from europython_discord.program_notifications.cog import ProgramNotificationsCog, _is_text_channel
 from europython_discord.program_notifications.config import ProgramNotificationsConfig
 from europython_discord.program_notifications.models import Room
 
@@ -656,7 +656,7 @@ async def test_kind_channel_not_found_posts_in_the_room(
     "failing",
     [
         (NoPermissionChannel("workshops"), "Could not post in #workshops for WORKSHOP sessions"),
-        (FakeForum("workshops"), "Channel #workshops for WORKSHOP sessions takes no messages"),
+        (FakeForum("workshops"), "Channel #workshops for WORKSHOP sessions is not a text channel"),
     ],
 )
 async def test_kind_channel_failing_posts_in_the_room(
@@ -705,4 +705,36 @@ async def test_log_channels_warns_about_missing_permissions_of_a_kind(
     assert (
         "WORKSHOP sessions post in #workshops, but the bot lacks embed_links there"
         in _log_lines(caplog)
+    )
+
+
+async def test_kind_channel_is_the_text_channel_of_that_name(workshops_cog, channels, monkeypatch):
+    # a category of the same name, listed first, does not take the post
+    text_channel = channels.pop(WORKSHOPS_ID)
+    channels[WORKSHOPS_ID - 1] = FakeForum("workshops")
+    channels[WORKSHOPS_ID] = text_channel
+    upcoming(workshops_cog, monkeypatch, "intro-to-pandas")
+
+    await workshops_cog.notify_sessions.coro(workshops_cog)
+
+    assert len(text_channel.sent) == 1
+    assert channels[ACTIVITIES_ID].sent == []
+
+
+def test_voice_channel_is_not_a_text_channel():
+    voice = VoiceChannel.__new__(VoiceChannel)
+    assert hasattr(voice, "send")
+    assert not _is_text_channel(voice)
+    assert not _is_text_channel(FakeForum("workshops"))
+    assert _is_text_channel(FakeChannel("workshops"))
+
+
+async def test_log_channels_warns_about_a_kind_channel_that_is_no_text_channel(
+    workshops_cog, channels, caplog
+):
+    channels[WORKSHOPS_ID] = FakeForum("workshops")
+    workshops_cog.log_channels()
+
+    assert "WORKSHOP sessions post in #workshops, but it is not a text channel" in _log_lines(
+        caplog
     )

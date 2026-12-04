@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 
-from discord import Client, Embed, HTTPException, TextChannel, Thread
+from discord import Client, Embed, HTTPException, StageChannel, TextChannel, Thread, VoiceChannel
 from discord.ext import commands, tasks
 from discord.utils import get as discord_get
 
@@ -25,6 +25,11 @@ def _posting_problem(channel: TextChannel) -> str | None:
     if missing:
         return f"the bot lacks {', '.join(missing)} there"
     return None
+
+
+def _is_text_channel(channel: object) -> bool:
+    """Return whether this is a channel for messages, not a category, forum or voice channel."""
+    return hasattr(channel, "send") and not isinstance(channel, VoiceChannel | StageChannel)
 
 
 class ProgramNotificationsCog(commands.Cog):
@@ -121,16 +126,7 @@ class ProgramNotificationsCog(commands.Cog):
                 _logger.warning(f"Main notification channel #{name} not found")
             else:
                 _logger.info(f"Main notifications post in #{name}")
-            for kind, kind_channel_name in self.config.kind_channel_names.items():
-                channel = self._get_kind_channel(kind)  # warns when there is none
-                if channel is None:
-                    continue
-                problem = _posting_problem(channel)
-                where = f"{kind} sessions post in #{kind_channel_name}"
-                if problem:
-                    _logger.warning(f"{where}, but {problem}")
-                else:
-                    _logger.info(f"{where}, not in their rooms' channels")
+            self._log_kind_channels()
 
         for room in rooms:
             channel = self._get_room_channel(room)  # warns when there is none
@@ -212,18 +208,38 @@ class ProgramNotificationsCog(commands.Cog):
                     room_channel, room, f"# Starting in 5 minutes @ {room_label}", embed
                 )
 
+    def _log_kind_channels(self) -> None:
+        """Log the channel each session type posts in, and warn about any it cannot post in."""
+        for kind, name in self.config.kind_channel_names.items():
+            channel = self._get_kind_channel(kind)  # warns when there is none
+            if channel is None:
+                continue
+            where = f"{kind} sessions post in #{name}"
+            if not _is_text_channel(channel):
+                _logger.warning(f"{where}, but it is not a text channel")
+                continue
+            problem = _posting_problem(channel)
+            if problem:
+                _logger.warning(f"{where}, but {problem}")
+            else:
+                _logger.info(f"{where}, not in their rooms' channels")
+
     def _get_kind_channel(self, kind: str) -> TextChannel | None:
-        """Return the channel that announces sessions of this type, if it has one."""
+        """Return the channel that announces sessions of this type, if it has one.
+
+        A category, forum or voice channel can have the same name: a text channel of
+        that name comes first, whatever order Discord lists them in.
+        """
         name = self.config.kind_channel_names.get(kind)
         if name is None:
             return None
-        channel = discord_get(self.bot.get_all_channels(), name=name)
-        if channel is None:
+        named = [c for c in self.bot.get_all_channels() if getattr(c, "name", None) == name]
+        if not named:
             _logger.warning(
-                f"Channel #{name} for {kind} sessions not found, "
-                "they post in their rooms' channels"
+                f"Channel #{name} for {kind} sessions not found, they post in their rooms' channels"
             )
-        return channel
+            return None
+        return next((c for c in named if _is_text_channel(c)), named[0])
 
     async def _send_to_kind_channel(self, session: Session, embed: Embed) -> bool:
         """Post a session in the channel of its type and return whether that worked."""
@@ -232,15 +248,13 @@ class ProgramNotificationsCog(commands.Cog):
         if channel is None:
             return False
         fallback = "posting in the room's channel"
-        if not hasattr(channel, "send"):
+        if not _is_text_channel(channel):
             _logger.warning(
-                f"Channel #{channel.name} for {kind} sessions takes no messages, {fallback}"
+                f"Channel #{channel.name} for {kind} sessions is not a text channel, {fallback}"
             )
             return False
         try:
-            await channel.send(
-                content=f"# {session.kind.name} starting in 5 minutes:", embed=embed
-            )
+            await channel.send(content=f"# {session.kind.name} starting in 5 minutes:", embed=embed)
         except HTTPException as e:
             _logger.warning(
                 f"Could not post in #{channel.name} for {kind} sessions, {fallback}: {e}"
