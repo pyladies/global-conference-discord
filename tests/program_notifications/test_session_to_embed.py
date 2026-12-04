@@ -40,6 +40,12 @@ def session() -> Session:
     )
 
 
+def _sprint(session: Session, title: str, room: Room) -> Session:
+    """Create a sprint in a room of its own, at the time of the given session."""
+    slot = session.slot.model_copy(update={"room": room})
+    return session.model_copy(update={"title": title, "presenters": [], "slot": slot})
+
+
 def test_embed_title_short(session: Session) -> None:
     """Test the title of the embed with a short title."""
     session.title = "Short Session Title"
@@ -70,19 +76,19 @@ def test_embed_title_with_markdown(session: Session) -> None:
 
 def test_embed_description_lists_sprints(session: Session) -> None:
     """A combined sprint session lists its sprints instead of a summary."""
-    django = session.model_copy(
-        update={
-            "title": "Contribute to *Django*",
-            "presenters": [Presenter(name="Tim", role="Sprint Project Lead")],
-        }
-    )
-    toolkit = session.model_copy(update={"title": "Organizers Toolkit", "presenters": []})
+    django = _sprint(session, "Contribute to *Django*", Room(name="Sprint-Django", discord_id="11"))
+    django.presenters = [Presenter(name="Tim", role="Sprint Project Lead")]
+    toolkit = _sprint(session, "Organizers Toolkit", Room(name="Sprint-Toolkit"))
     session.summary_md = "Not shown."
     session.sprints = [django, toolkit]
 
     embed = session_to_embed.create_session_embed(session, None)
 
-    sprint_list = "- **Contribute to \\*Django\\*** with Tim\n- **Organizers Toolkit**"
+    # each sprint links to its own channel, or names its room when that has no channel
+    sprint_list = (
+        "- **Contribute to \\*Django\\*** with Tim in <#11>\n"
+        "- **Organizers Toolkit** in Sprint-Toolkit"
+    )
     assert embed.description == sprint_list
 
     embed = session_to_embed.create_session_embed(session, SESSION_URL)
@@ -184,7 +190,79 @@ def test_embed_fields_start_time(session: Session) -> None:
 
 
 def test_embed_fields_room(session: Session) -> None:
-    """Test the 'Stream' field of the embed."""
+    """Test the 'Stream' field of the embed links to the room's channel."""
+    embed = session_to_embed.create_session_embed(session, SESSION_URL)
+    assert embed.fields[1].name == "Stream"
+    assert embed.fields[1].value == "<#1253767145725235229>"
+
+
+def test_embed_fields_room_id_with_whitespace(session: Session) -> None:
+    """Test the 'Stream' field links to a channel whose id has stray whitespace around it."""
+    session.slot.room = Room(name="Main Stream", discord_id=" 1253767145725235229\n")
+    embed = session_to_embed.create_session_embed(session, SESSION_URL)
+    assert embed.fields[1].value == "<#1253767145725235229>"
+
+
+def test_embed_fields_room_of_combined_sprints(session: Session) -> None:
+    """Test the 'Stream' field links to the room of the sprint slot's own entry."""
+    session.sprints = [
+        _sprint(session, "Django", Room(name="Sprint-Django", discord_id="11")),
+        _sprint(session, "Toolkit", Room(name="Sprint-Toolkit", discord_id="12")),
+    ]
+    embed = session_to_embed.create_session_embed(session, SESSION_URL)
+    assert embed.fields[1].value == "<#1253767145725235229>"
+
+
+def test_embed_fields_room_borrowed_from_a_sprint(session: Session) -> None:
+    """Test the 'Stream' field does not link all sprints to the channel of one of them."""
+    django = _sprint(session, "Django", Room(name="Sprint-Django", discord_id="11"))
+    toolkit = _sprint(session, "Toolkit", Room(name="Sprint-Toolkit", discord_id="12"))
+    session.slot.room = django.room
+    session.sprints = [django, toolkit]
+    embed = session_to_embed.create_session_embed(session, SESSION_URL)
+    assert embed.fields[1].name == "Stream"
+    assert embed.fields[1].value == "See the list above"
+    assert embed.description.startswith("- **Django** in <#11>\n- **Toolkit** in <#12>")
+
+
+def test_embed_fields_room_borrowed_from_a_sprint_without_channel(session: Session) -> None:
+    """Test the list names each sprint's room when the rooms have no channel id."""
+    django = _sprint(session, "Django", Room(name="Sprint-Django"))
+    toolkit = _sprint(session, "Toolkit", Room(name="Sprint_Toolkit", discord_id=str(2**64)))
+    session.slot.room = django.room
+    session.sprints = [django, toolkit]
+    embed = session_to_embed.create_session_embed(session, None)
+    assert embed.fields[1].value == "See the list above"
+    assert embed.description == "- **Django** in Sprint-Django\n- **Toolkit** in Sprint\\_Toolkit"
+
+
+def test_embed_fields_all_rooms_for_sprints_without_rooms(session: Session) -> None:
+    """Test the 'Stream' field still says all rooms for sprints that have no room."""
+    session.slot.room = None
+    session.sprints = [session.model_copy(update={"title": "Django"})]
+    embed = session_to_embed.create_session_embed(session, None)
+    assert embed.fields[1].value == "All rooms"
+    assert embed.description == "- **Django** with Jane Doe, John Doe"
+
+
+def test_embed_fields_room_largest_id(session: Session) -> None:
+    """Test the 'Stream' field links to a channel with the largest id Discord can give."""
+    session.slot.room = Room(name="Main Stream", discord_id=str(2**64 - 1))
+    embed = session_to_embed.create_session_embed(session, SESSION_URL)
+    assert embed.fields[1].value == f"<#{2**64 - 1}>"
+
+
+def test_embed_fields_room_name_escaped(session: Session) -> None:
+    """Test the 'Stream' field keeps the markdown characters of a room's name."""
+    session.slot.room = Room(name="Track_A_Main")
+    embed = session_to_embed.create_session_embed(session, SESSION_URL)
+    assert embed.fields[1].value == "Track\\_A\\_Main"
+
+
+@pytest.mark.parametrize("discord_id", [None, "", "main-stream", "-5", "0", str(2**64)])
+def test_embed_fields_room_without_channel(session: Session, discord_id: str | None) -> None:
+    """Test the 'Stream' field of the embed names a room that has no usable channel id."""
+    session.slot.room = Room(name="Main Stream", discord_id=discord_id)
     embed = session_to_embed.create_session_embed(session, SESSION_URL)
     assert embed.fields[1].name == "Stream"
     assert embed.fields[1].value == "Main Stream"
@@ -220,19 +298,27 @@ def test_embed_fields_duration_from_slot(session: Session) -> None:
     assert embed.fields[3].value == "45 minutes"
 
 
-def test_embed_fields_livestream_empty(session: Session) -> None:
-    """Test the 'Livestream' field of the embed."""
+@pytest.mark.parametrize("youtube_url", [None, "", " "])
+def test_embed_fields_no_livestream(session: Session, youtube_url: str | None) -> None:
+    """Test the embed has no 'Livestream' field for a session without a YouTube link."""
+    session.youtube_url = youtube_url
     embed = session_to_embed.create_session_embed(session, SESSION_URL)
-    assert embed.fields[4].name == "Livestream"
-    assert embed.fields[4].value == _FIELD_VALUE_EMPTY
+    assert [field.name for field in embed.fields] == [
+        "Start Time",
+        "Stream",
+        "Type",
+        "Duration",
+        "Level",
+    ]
 
 
 def test_embed_fields_livestream_url(session: Session) -> None:
-    """Test the 'Livestream' field of the embed."""
-    session.youtube_url = "https://livestream.url"
+    """Test the 'Livestream' field of the embed, which comes last."""
+    session.youtube_url = " https://livestream.url\n"
     embed = session_to_embed.create_session_embed(session, SESSION_URL)
-    assert embed.fields[4].name == "Livestream"
-    assert embed.fields[4].value == "[YouTube](https://livestream.url)"
+    assert len(embed.fields) == 6
+    assert embed.fields[5].name == "Livestream"
+    assert embed.fields[5].value == "[YouTube](https://livestream.url)"
 
 
 @pytest.mark.parametrize(
@@ -249,8 +335,8 @@ def test_embed_fields_level(session: Session, level: str | None, expected: str) 
     """Test the 'Level' field of the embed."""
     session.level = level
     embed = session_to_embed.create_session_embed(session, SESSION_URL)
-    assert embed.fields[5].name == "Level"
-    assert embed.fields[5].value == expected
+    assert embed.fields[4].name == "Level"
+    assert embed.fields[4].value == expected
 
 
 def test_create_author_from_presenters(session: Session) -> None:

@@ -14,6 +14,7 @@ _AUTHOR_WIDTH: Final = 128
 _SUMMARY_WIDTH: Final = 200
 _TITLE_WIDTH: Final = 128
 _FIELD_VALUE_EMPTY: Final = "—"
+_STREAM_OF_SPRINTS: Final = "See the list above"
 
 
 class LevelColors(Enum):
@@ -38,12 +39,14 @@ def create_session_embed(session: Session, website_url: str | None) -> Embed:
     )
 
     embed.add_field(name="Start Time", value=format_dt(session.start), inline=True)
-    embed.add_field(name="Stream", value=_format_room(session.room), inline=True)
+    embed.add_field(name="Stream", value=_format_stream(session), inline=True)
     embed.add_field(name="Type", value=session.kind.name, inline=True)
     embed.add_field(name="Duration", value=_format_duration(session.duration), inline=True)
-    #embed.add_field(name="Livestream", value=_format_live_stream(livestream_url), inline=True)
-    embed.add_field(name="Livestream", value=_format_live_stream(session.youtube_url), inline=True)  # Add PyLadiesCon
     embed.add_field(name="Level", value=_format_level(session.level), inline=True)
+    youtube_url = (session.youtube_url or "").strip()
+    if youtube_url:
+        # last, so that the other fields keep their places when there is no livestream
+        embed.add_field(name="Livestream", value=_format_live_stream(youtube_url), inline=True)
 
     author = _create_author_from_presenters(session.presenters)
     if author:
@@ -99,6 +102,8 @@ def _format_sprint(sprint: Session) -> str:
     if sprint.presenters:
         leads = ", ".join(escape_markdown(presenter.name) for presenter in sprint.presenters)
         line += f" with {leads}"
+    if sprint.room:
+        line += f" in {_format_room(sprint.room)}"
     return line
 
 
@@ -121,13 +126,35 @@ def _format_footer(start_time: datetime) -> str:
     return f"This session starts at {formatted_time} UTC"
 
 
+def _format_stream(session: Session) -> str:
+    """Format where a session is for a Discord embed.
+
+    A combined sprint session with no entry of its own on the schedule borrows the room
+    of one of its sprints. Linking to that room would look as if it hosted them all, so
+    for a session in the room of one of its sprints the field points to the list of
+    sprints, which has the room of each.
+
+    :param session: The session
+    :return: The session's room, or a pointer to the list of its sprints
+    """
+    if session.room and session.room in [sprint.room for sprint in session.sprints]:
+        return _STREAM_OF_SPRINTS
+    return _format_room(session.room)
+
+
 def _format_room(room: Room | None) -> str:
-    """Format the room name for a Discord embed.
+    """Format the room for a Discord embed, as a link to its channel when it has one.
+
+    Discord shows a channel mention as the channel's own name, which people can click.
 
     :param room: The room, or None for a session in all rooms
-    :return: The name of the room
+    :return: A mention of the room's channel, or the name of a room without one
     """
-    return room.name if room else "All rooms"
+    if room is None:
+        return "All rooms"
+    if room.channel_id is None:
+        return escape_markdown(room.name)
+    return f"<#{room.channel_id}>"
 
 
 def _format_level(level: str | None) -> str:
@@ -156,9 +183,9 @@ def _format_live_stream(livestream_url: str) -> str:
     """Format the livestream URL for the embed.
 
     :param livestream_url: The URL of the livestream
-    :return: A formatted string for the livestream URL
+    :return: A link to the livestream
     """
-    return f"[YouTube]({livestream_url})" if livestream_url else _FIELD_VALUE_EMPTY
+    return f"[YouTube]({livestream_url})"
 
 
 def _get_color(level: str | None) -> int | None:

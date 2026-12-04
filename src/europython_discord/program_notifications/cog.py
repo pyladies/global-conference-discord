@@ -242,11 +242,10 @@ class ProgramNotificationsCog(commands.Cog):
             _logger.warning(f"No Discord channel id set for room {room.name!r}")
             return None
 
-        try:
-            channel_id = int(room.discord_id)
-        except ValueError:
+        channel_id = room.channel_id
+        if channel_id is None:
             _logger.warning(
-                f"Discord id {room.discord_id!r} for room {room.name!r} is not a number"
+                f"Discord id {room.discord_id!r} for room {room.name!r} is not a channel id"
             )
             return None
 
