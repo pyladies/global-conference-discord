@@ -800,7 +800,8 @@ async def test_sprint_is_not_posted_twice_in_a_channel_of_its_type(cog, channels
     await cog.notify_sessions.coro(cog)
 
     assert [embed.title for _, embed in channels[SPRINT_1_ID].sent] == ["Django Sprint"]
-    assert channels[13].sent == []
+    # and the combined post is still in the channel of its own room
+    assert [embed.title for _, embed in channels[13].sent] == ["Sprint Sessions"]
 
 
 async def test_missing_main_channel_does_not_stop_the_room_channels(
@@ -897,3 +898,51 @@ async def test_purge_goes_on_past_a_kind_channel_it_cannot_purge(workshops_cog, 
 
     assert channels[MAIN_ID].purged
     assert channels[ACTIVITIES_ID].purged
+
+
+async def test_main_channel_is_the_text_channel_of_that_name(cog, channels, monkeypatch):
+    # a category of the same name, listed first, does not take the posts
+    text_channel = channels.pop(1)
+    reordered = {0: FakeForum("session-notifications"), 1: text_channel, **channels}
+    channels.clear()
+    channels.update(reordered)
+    upcoming(cog, monkeypatch, "testing-in-python")
+
+    await cog.notify_sessions.coro(cog)
+
+    assert len(text_channel.sent) == 2
+
+
+async def test_type_no_session_has_is_reported_once_the_program_is_loaded(workshops_cog, caplog):
+    workshops_cog.config.kind_channel_names = {"WORKSHOPS": "workshops"}
+    warning = "No session in the program has the type WORKSHOPS"
+    connector = workshops_cog.program_connector
+    loaded, connector.sessions_by_day = connector.sessions_by_day, None
+
+    workshops_cog.log_channels()
+    assert warning not in _log_lines(caplog)
+
+    connector.sessions_by_day = loaded
+    workshops_cog.log_channels()
+    workshops_cog.log_channels()
+    assert _log_lines(caplog).count(warning) == 1
+
+
+async def test_purge_goes_on_past_a_room_channel_it_cannot_purge(workshops_cog, channels, caplog):
+    channels[MAIN_ID] = NoPurgeChannel("main-stream")
+
+    await workshops_cog.purge_all_room_channels()
+
+    assert "Could not purge #main-stream" in caplog.text
+    assert channels[ACTIVITIES_ID].purged
+    assert channels[WORKSHOPS_ID].purged
+
+
+async def test_purge_leaves_kind_channels_alone_on_several_servers(workshops_cog, channels, caplog):
+    workshops_cog.bot.guilds = [object(), object()]
+
+    await workshops_cog.purge_all_room_channels()
+
+    assert "The bot is on several servers" in caplog.text
+    assert not channels[WORKSHOPS_ID].purged
+    assert channels[MAIN_ID].purged

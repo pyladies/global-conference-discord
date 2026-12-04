@@ -4,7 +4,6 @@ import logging
 
 from discord import Client, Embed, HTTPException, StageChannel, TextChannel, Thread, VoiceChannel
 from discord.ext import commands, tasks
-from discord.utils import get as discord_get
 
 from europython_discord.program_notifications import session_to_embed
 from europython_discord.program_notifications.config import ProgramNotificationsConfig
@@ -61,6 +60,8 @@ class ProgramNotificationsCog(commands.Cog):
         self.notified_sessions = set()
         # the room ids last logged, to log them again only when the portal changes them
         self._logged_room_ids: list[tuple[str, str | None]] | None = None
+        # whether the session types of the config have been checked against the program
+        self._checked_kinds = False
         _logger.info("Cog 'Program Notifications' has been initialized")
 
     @commands.Cog.listener()
@@ -119,6 +120,7 @@ class ProgramNotificationsCog(commands.Cog):
             _logger.exception("Could not check the rooms' Discord channels")
 
     def _log_channels(self) -> None:
+        self._check_kinds()
         rooms = self.program_connector.get_all_rooms()
         room_ids = [(room.name, room.discord_id) for room in rooms]
         if room_ids == self._logged_room_ids:
@@ -128,7 +130,7 @@ class ProgramNotificationsCog(commands.Cog):
 
         if first_time:
             name = self.config.main_notification_channel_name
-            if discord_get(self.bot.get_all_channels(), name=name) is None:
+            if self._find_channel(name) is None:
                 _logger.warning(f"Main notification channel #{name} not found")
             else:
                 _logger.info(f"Main notifications post in #{name}")
@@ -213,13 +215,7 @@ class ProgramNotificationsCog(commands.Cog):
 
     def _log_kind_channels(self) -> None:
         """Log the channel each session type posts in, and warn about any it cannot post in."""
-        days = (self.program_connector.sessions_by_day or {}).values()
-        sessions = [session for day in days for session in day]
-        kinds = {s.kind.code for session in sessions for s in (session, *session.sprints)}
         for kind in self.config.kind_channel_names:
-            if sessions and kind not in kinds:
-                # most likely a typo in the config: its channel would never get a post
-                _logger.warning(f"No session in the program has the type {kind}")
             channel = self._get_kind_channel(kind)  # warns when there is none
             if channel is None:
                 continue
@@ -233,23 +229,42 @@ class ProgramNotificationsCog(commands.Cog):
             else:
                 _logger.info(f"{where}, not in their rooms' channels")
 
-    def _get_kind_channel(self, kind: str) -> TextChannel | None:
-        """Return the channel that announces sessions of this type, if it has one.
+    def _check_kinds(self) -> None:
+        """Warn once, when the program is loaded, about a session type no session has.
+
+        Most likely a typo in the config: its channel would never get a post.
+        """
+        days = (self.program_connector.sessions_by_day or {}).values()
+        sessions = [session for day in days for session in day]
+        if self._checked_kinds or not sessions:
+            return
+        self._checked_kinds = True
+        kinds = {s.kind.code for session in sessions for s in (session, *session.sprints)}
+        for kind in self.config.kind_channel_names:
+            if kind not in kinds:
+                _logger.warning(f"No session in the program has the type {kind}")
+
+    def _find_channel(self, name: str) -> TextChannel | None:
+        """Return the channel of this name, if there is one.
 
         A category, forum or voice channel can have the same name: a text channel of
         that name comes first, whatever order Discord lists them in.
         """
+        named = [c for c in self.bot.get_all_channels() if _same_channel_name(name, c)]
+        return next((c for c in named if _is_text_channel(c)), named[0] if named else None)
+
+    def _get_kind_channel(self, kind: str) -> TextChannel | None:
+        """Return the channel that announces sessions of this type, if it has one."""
         name = self.config.kind_channel_names.get(kind)
         if name is None:
             return None
-        named = [c for c in self.bot.get_all_channels() if _same_channel_name(name, c)]
-        if not named:
+        channel = self._find_channel(name)
+        if channel is None:
             _logger.warning(
                 f"Channel #{name.strip().lstrip('#')} for {kind} sessions not found, "
                 "they post in their rooms' channels"
             )
-            return None
-        return next((c for c in named if _is_text_channel(c)), named[0])
+        return channel
 
     async def _send_to_main_channel(self, **message: str | Embed) -> None:
         """Post in the main notification channel.
@@ -261,7 +276,7 @@ class ProgramNotificationsCog(commands.Cog):
         is marked as announced.
         """
         name = self.config.main_notification_channel_name
-        channel = discord_get(self.bot.get_all_channels(), name=name)
+        channel = self._find_channel(name)
         if channel is None:
             _logger.warning(f"Main notification channel #{name} not found")
             return
@@ -279,15 +294,13 @@ class ProgramNotificationsCog(commands.Cog):
         """Post a session in the channel of its type and return whether it is announced there.
 
         Whatever goes wrong, the answer is False, so that the session is announced in
-        its room's channel. A channel that already has a sprint's own post counts as
-        announced, as it does for a room's channel.
+        its room's channel. So it is for a channel that already has a sprint's own post:
+        the combined post does not go there a second time, and its room's channel has it.
         """
         kind = session.kind.code
         channel = self._get_kind_channel(kind)
-        if channel is None:
+        if channel is None or channel in sprint_channels:
             return False
-        if channel in sprint_channels:
-            return True
         where = f"#{channel.name} for {kind} sessions"
         fallback = "posting in the room's channel"
         # without embed_links Discord takes the post and drops the session's details
@@ -349,20 +362,22 @@ class ProgramNotificationsCog(commands.Cog):
         _logger.info("Purging all room channels...")
         if self.program_connector.sessions_by_day is None:
             await self.program_connector.fetch_schedule()
-        for room in self.program_connector.get_rooms():
-            channel = self._get_room_channel(room)
-            if channel is not None:
-                await channel.purge()
-        # the channels of session types as well, so that test posts do not pile up there
-        for kind in self.config.kind_channel_names:
-            channel = self._get_kind_channel(kind)
-            if channel is None or not _is_text_channel(channel):
+        channels = [self._get_room_channel(room) for room in self.program_connector.get_rooms()]
+        # the channels of session types as well, so that test posts do not pile up there.
+        # They are found by name: with the bot on several servers that could be the
+        # channel of another server, so they are left alone then.
+        if len(getattr(self.bot, "guilds", [])) > 1:
+            _logger.warning("The bot is on several servers, not purging the session type channels")
+        else:
+            channels += [self._get_kind_channel(kind) for kind in self.config.kind_channel_names]
+        for channel in channels:
+            if channel is None or not hasattr(channel, "purge"):
                 continue
             try:
                 await channel.purge()
             except HTTPException as e:
                 # such as missing Manage Messages: the dry run goes on without the clean-up
-                _logger.warning(f"Could not purge #{channel.name} for {kind} sessions: {e}")
+                _logger.warning(f"Could not purge #{channel.name}: {e}")
         _logger.info("Purged all room channels.")
 
     def _get_room_channel(self, room: Room) -> TextChannel | None:
