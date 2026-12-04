@@ -656,7 +656,10 @@ async def test_kind_channel_not_found_posts_in_the_room(
     "failing",
     [
         (NoPermissionChannel("workshops"), "Could not post in #workshops for WORKSHOP sessions"),
-        (FakeForum("workshops"), "Channel #workshops for WORKSHOP sessions: it is not a text channel"),
+        (
+            FakeForum("workshops"),
+            "Channel #workshops for WORKSHOP sessions: it is not a text channel",
+        ),
     ],
 )
 async def test_kind_channel_failing_posts_in_the_room(
@@ -814,19 +817,51 @@ async def test_missing_main_channel_does_not_stop_the_room_channels(
     assert len(channels[ACTIVITIES_ID].sent) == 1
 
 
-@pytest.mark.parametrize("channel_class", [NoPermissionChannel, LostConnectionChannel])
+@pytest.mark.parametrize("channel", [NoPermissionChannel("x"), FakeForum("x")])
 async def test_failing_main_channel_does_not_stop_the_room_channels(
-    cog, channels, monkeypatch, caplog, channel_class
+    cog, channels, monkeypatch, caplog, channel
 ):
-    channels[1] = channel_class("session-notifications")
+    channel.name = "session-notifications"
+    channels[1] = channel
     upcoming(cog, monkeypatch, "testing-in-python", "intro-to-pandas")
 
     await cog.notify_sessions.coro(cog)
     await cog.notify_sessions.coro(cog)
 
-    assert "Could not post in the main notification channel #session-notifications" in caplog.text
+    assert "ain notification channel #session-notifications" in caplog.text
     assert len(channels[MAIN_ID].sent) == 1
     assert len(channels[ACTIVITIES_ID].sent) == 1
+
+
+async def test_lost_connection_is_announced_when_it_is_back(cog, channels, monkeypatch):
+    working = dict(channels)
+    for channel_id, channel in working.items():
+        channels[channel_id] = LostConnectionChannel(channel.name)
+    upcoming(cog, monkeypatch, "testing-in-python")
+
+    # the task loop runs the notifier again after an error like this one
+    with pytest.raises(ConnectionError):
+        await cog.notify_sessions.coro(cog)
+    channels.update(working)
+    await cog.notify_sessions.coro(cog)
+
+    assert [embed.title for _, embed in channels[1].sent if embed] == ["Testing in Python"]
+    assert len(channels[MAIN_ID].sent) == 1
+
+
+async def test_failing_permission_check_does_not_stop_the_notifier(
+    workshops_cog, channels, monkeypatch, caplog
+):
+    def permissions_for(member):  # noqa: ARG001 (unused argument)
+        raise AttributeError("no member")
+
+    channels[WORKSHOPS_ID].permissions_for = permissions_for
+    upcoming(workshops_cog, monkeypatch, "intro-to-pandas")
+
+    await workshops_cog.notify_sessions.coro(workshops_cog)
+
+    assert "Could not check the bot's permissions in #workshops" in caplog.text
+    assert len(channels[WORKSHOPS_ID].sent) == 1
 
 
 async def test_lost_connection_to_a_room_channel_does_not_stop_the_others(

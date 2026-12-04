@@ -254,18 +254,23 @@ class ProgramNotificationsCog(commands.Cog):
     async def _send_to_main_channel(self, **message: str | Embed) -> None:
         """Post in the main notification channel.
 
-        A missing channel or a failed post is logged and does not stop the notifier:
-        the room and type channels still get their posts.
+        A missing channel, or one that turns the post down, is logged and does not stop
+        the notifier: the room and type channels still get their posts. A lost connection
+        is left to the task loop, which runs the notifier again when it is back. That is
+        safe here, before the session is marked as announced.
         """
         name = self.config.main_notification_channel_name
         channel = discord_get(self.bot.get_all_channels(), name=name)
         if channel is None:
             _logger.warning(f"Main notification channel #{name} not found")
             return
+        if not hasattr(channel, "send"):
+            _logger.warning(f"Main notification channel #{name} takes no messages")
+            return
         try:
             await channel.send(**message)
-        except Exception:
-            _logger.exception(f"Could not post in the main notification channel #{name}")
+        except HTTPException as e:
+            _logger.warning(f"Could not post in the main notification channel #{name}: {e}")
 
     async def _send_to_kind_channel(
         self, session: Session, embed: Embed, sprint_channels: list[TextChannel | None]
@@ -285,8 +290,14 @@ class ProgramNotificationsCog(commands.Cog):
         where = f"#{channel.name} for {kind} sessions"
         fallback = "posting in the room's channel"
         # without embed_links Discord takes the post and drops the session's details
-        not_text = "it is not a text channel"
-        problem = _posting_problem(channel) if _is_text_channel(channel) else not_text
+        problem = "it is not a text channel"
+        if _is_text_channel(channel):
+            try:
+                problem = _posting_problem(channel)
+            except Exception:
+                # the check must not stop the notifier: go on and try the post
+                _logger.exception(f"Could not check the bot's permissions in {where}")
+                problem = None
         if problem:
             _logger.warning(f"Channel {where}: {problem}, {fallback}")
             return False
