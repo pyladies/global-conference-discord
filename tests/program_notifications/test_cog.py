@@ -607,3 +607,102 @@ def test_get_all_rooms_keeps_rooms_that_share_a_name(cog):
     ids = [room.discord_id for room in cog.program_connector.get_all_rooms()]
     assert "42" in ids
     assert first.room.discord_id in ids
+
+
+WORKSHOPS_ID = 7
+
+
+@pytest.fixture
+def workshops_cog(cog, channels):
+    """Return the cog with a channel of their own for workshops."""
+    cog.config.kind_channel_names = {"WORKSHOP": "workshops"}
+    channels[WORKSHOPS_ID] = FakeChannel("workshops")
+    return cog
+
+
+async def test_session_of_a_kind_with_its_own_channel(workshops_cog, channels, monkeypatch):
+    upcoming(workshops_cog, monkeypatch, "intro-to-pandas", "testing-in-python")
+
+    await workshops_cog.notify_sessions.coro(workshops_cog)
+
+    # both are in the main channel, and the workshop is in #workshops, not in its room's
+    assert [embed.title for _, embed in channels[1].sent[1:]] == [
+        "Testing in Python",
+        "Intro to pandas",
+    ]
+    assert [(content, embed.title) for content, embed in channels[WORKSHOPS_ID].sent] == [
+        ("# Workshop starting in 5 minutes:", "Intro to pandas")
+    ]
+    assert channels[ACTIVITIES_ID].sent == []
+    assert len(channels[MAIN_ID].sent) == 1
+    # the post still links to the workshop's own room
+    stream = channels[WORKSHOPS_ID].sent[0][1].fields[1]
+    assert (stream.name, stream.value) == ("Stream", f"<#{ACTIVITIES_ID}>")
+
+
+async def test_kind_channel_not_found_posts_in_the_room(
+    workshops_cog, channels, monkeypatch, caplog
+):
+    del channels[WORKSHOPS_ID]
+    upcoming(workshops_cog, monkeypatch, "intro-to-pandas")
+
+    await workshops_cog.notify_sessions.coro(workshops_cog)
+
+    assert len(channels[ACTIVITIES_ID].sent) == 1
+    assert "Channel #workshops for WORKSHOP sessions not found" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "failing",
+    [
+        (NoPermissionChannel("workshops"), "Could not post in #workshops for WORKSHOP sessions"),
+        (FakeForum("workshops"), "Channel #workshops for WORKSHOP sessions takes no messages"),
+    ],
+)
+async def test_kind_channel_failing_posts_in_the_room(
+    workshops_cog, channels, monkeypatch, caplog, failing
+):
+    channel, warning = failing
+    channels[WORKSHOPS_ID] = channel
+    upcoming(workshops_cog, monkeypatch, "intro-to-pandas", "testing-in-python")
+
+    await workshops_cog.notify_sessions.coro(workshops_cog)
+    await workshops_cog.notify_sessions.coro(workshops_cog)
+
+    assert warning in caplog.text
+    # announced once, in its room's channel, and the later session is not held up
+    assert len(channels[ACTIVITIES_ID].sent) == 1
+    assert len(channels[MAIN_ID].sent) == 1
+
+
+async def test_log_channels_names_the_channel_of_a_kind(workshops_cog, caplog):
+    caplog.set_level("INFO")
+    workshops_cog.log_channels()
+
+    assert "WORKSHOP sessions post in #workshops, not in their rooms' channels" in _log_lines(
+        caplog
+    )
+
+
+async def test_log_channels_warns_about_a_missing_channel_of_a_kind(
+    workshops_cog, channels, caplog
+):
+    del channels[WORKSHOPS_ID]
+    workshops_cog.log_channels()
+
+    assert (
+        "Channel #workshops for WORKSHOP sessions not found, they post in their rooms' channels"
+        in _log_lines(caplog)
+    )
+
+
+async def test_log_channels_warns_about_missing_permissions_of_a_kind(
+    workshops_cog, channels, caplog
+):
+    channels[WORKSHOPS_ID] = FakeChannel("workshops", "embed_links")
+    workshops_cog.log_channels()
+
+    assert (
+        "WORKSHOP sessions post in #workshops, but the bot lacks embed_links there"
+        in _log_lines(caplog)
+    )

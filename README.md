@@ -206,6 +206,10 @@ What to expect:
   the test server. For a room with no id yet, the log says `No Discord channel id set for room ...`.
   For a room with the id of a channel on the conference server, it says
   `Discord channel ... not found`. Either way the bot carries on.
+* A workshop is announced in the channel named for `WORKSHOP` under `kind_channel_names` in the
+  config file (`workshops`), and then not in its own room's channel. If the test server has no
+  such channel, the log says `Channel #workshops for WORKSHOP sessions not found` and the
+  workshop is announced in its room's channel as before.
 * The "Stream" field of an announcement links to the room's channel. Discord shows the link to
   anyone who can see that channel, also when it is on another server: for a room with the id of a
   channel on the conference server, someone who is on that server sees its name and can click

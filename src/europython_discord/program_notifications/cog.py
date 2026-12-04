@@ -121,6 +121,16 @@ class ProgramNotificationsCog(commands.Cog):
                 _logger.warning(f"Main notification channel #{name} not found")
             else:
                 _logger.info(f"Main notifications post in #{name}")
+            for kind, kind_channel_name in self.config.kind_channel_names.items():
+                channel = self._get_kind_channel(kind)  # warns when there is none
+                if channel is None:
+                    continue
+                problem = _posting_problem(channel)
+                where = f"{kind} sessions post in #{kind_channel_name}"
+                if problem:
+                    _logger.warning(f"{where}, but {problem}")
+                else:
+                    _logger.info(f"{where}, not in their rooms' channels")
 
         for room in rooms:
             channel = self._get_room_channel(room)  # warns when there is none
@@ -186,6 +196,11 @@ class ProgramNotificationsCog(commands.Cog):
             # combined post stays out of a channel that has a sprint's own post
             sprint_channels = [await self._send_sprint(sprint) for sprint in session.sprints]
 
+            # a session of a type with a channel of its own is announced there, and in
+            # its room's channel only when that fails
+            if await self._send_to_kind_channel(session, embed):
+                continue
+
             for room in rooms:
                 room_channel = self._get_room_channel(room)
                 if room_channel is None or room_channel in sprint_channels:
@@ -196,6 +211,42 @@ class ProgramNotificationsCog(commands.Cog):
                 await self._send(
                     room_channel, room, f"# Starting in 5 minutes @ {room_label}", embed
                 )
+
+    def _get_kind_channel(self, kind: str) -> TextChannel | None:
+        """Return the channel that announces sessions of this type, if it has one."""
+        name = self.config.kind_channel_names.get(kind)
+        if name is None:
+            return None
+        channel = discord_get(self.bot.get_all_channels(), name=name)
+        if channel is None:
+            _logger.warning(
+                f"Channel #{name} for {kind} sessions not found, "
+                "they post in their rooms' channels"
+            )
+        return channel
+
+    async def _send_to_kind_channel(self, session: Session, embed: Embed) -> bool:
+        """Post a session in the channel of its type and return whether that worked."""
+        kind = session.kind.code
+        channel = self._get_kind_channel(kind)
+        if channel is None:
+            return False
+        fallback = "posting in the room's channel"
+        if not hasattr(channel, "send"):
+            _logger.warning(
+                f"Channel #{channel.name} for {kind} sessions takes no messages, {fallback}"
+            )
+            return False
+        try:
+            await channel.send(
+                content=f"# {session.kind.name} starting in 5 minutes:", embed=embed
+            )
+        except HTTPException as e:
+            _logger.warning(
+                f"Could not post in #{channel.name} for {kind} sessions, {fallback}: {e}"
+            )
+            return False
+        return True
 
     async def _send_sprint(self, sprint: Session) -> TextChannel | None:
         """Post a sprint in its own room's channel and return that channel."""
