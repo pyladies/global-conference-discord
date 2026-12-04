@@ -4,6 +4,8 @@ from datetime import timedelta
 
 from pydantic import AwareDatetime, BaseModel
 
+_MAX_DISCORD_ID = 2**64
+
 
 class Program(BaseModel):
     """Response of the PyLadiesCon portal's sessions endpoint."""
@@ -24,6 +26,20 @@ class Room(BaseModel):
     name: str
     url: str | None = None
     discord_id: str | None = None
+
+    @property
+    def channel_id(self) -> int | None:
+        """The id of the room's Discord channel, or None when ``discord_id`` cannot be one.
+
+        Discord ids are positive numbers of at most 64 bits.
+        """
+        if not self.discord_id:
+            return None
+        try:
+            channel_id = int(self.discord_id)
+        except ValueError:
+            return None
+        return channel_id if 0 < channel_id < _MAX_DISCORD_ID else None
 
 
 class Slot(BaseModel):

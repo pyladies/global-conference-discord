@@ -379,7 +379,7 @@ async def test_room_with_a_bad_id_is_skipped(cog, channels, monkeypatch):
 
 @pytest.mark.parametrize(
     ("discord_id", "reason"),
-    [(None, "No Discord channel id"), ("42", "not found"), ("main-stream", "not a number")],
+    [(None, "No Discord channel id"), ("42", "not found"), ("main-stream", "not a channel id")],
 )
 def test_get_room_channel_missing(cog, caplog, discord_id, reason):
     assert cog._get_room_channel(Room(name="Main Stream", discord_id=discord_id)) is None

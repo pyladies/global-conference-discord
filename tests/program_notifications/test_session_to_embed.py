@@ -40,6 +40,12 @@ def session() -> Session:
     )
 
 
+def _sprint(session: Session, title: str, room: Room) -> Session:
+    """Create a sprint in a room of its own, at the time of the given session."""
+    slot = session.slot.model_copy(update={"room": room})
+    return session.model_copy(update={"title": title, "presenters": [], "slot": slot})
+
+
 def test_embed_title_short(session: Session) -> None:
     """Test the title of the embed with a short title."""
     session.title = "Short Session Title"
@@ -70,19 +76,16 @@ def test_embed_title_with_markdown(session: Session) -> None:
 
 def test_embed_description_lists_sprints(session: Session) -> None:
     """A combined sprint session lists its sprints instead of a summary."""
-    django = session.model_copy(
-        update={
-            "title": "Contribute to *Django*",
-            "presenters": [Presenter(name="Tim", role="Sprint Project Lead")],
-        }
-    )
-    toolkit = session.model_copy(update={"title": "Organizers Toolkit", "presenters": []})
+    django = _sprint(session, "Contribute to *Django*", Room(name="Sprint-Django", discord_id="11"))
+    django.presenters = [Presenter(name="Tim", role="Sprint Project Lead")]
+    toolkit = _sprint(session, "Organizers Toolkit", Room(name="Sprint-Toolkit"))
     session.summary_md = "Not shown."
     session.sprints = [django, toolkit]
 
     embed = session_to_embed.create_session_embed(session, None)
 
-    sprint_list = "- **Contribute to \\*Django\\*** with Tim\n- **Organizers Toolkit**"
+    # each sprint links to its own channel, when its room has one
+    sprint_list = "- **Contribute to \\*Django\\*** with Tim in <#11>\n- **Organizers Toolkit**"
     assert embed.description == sprint_list
 
     embed = session_to_embed.create_session_embed(session, SESSION_URL)
@@ -197,7 +200,36 @@ def test_embed_fields_room_id_with_whitespace(session: Session) -> None:
     assert embed.fields[1].value == "<#1253767145725235229>"
 
 
-@pytest.mark.parametrize("discord_id", [None, "", "main-stream", "-5", "0"])
+def test_embed_fields_room_of_combined_sprints(session: Session) -> None:
+    """Test the 'Stream' field links to the room of the sprint slot's own entry."""
+    session.sprints = [
+        _sprint(session, "Django", Room(name="Sprint-Django", discord_id="11")),
+        _sprint(session, "Toolkit", Room(name="Sprint-Toolkit", discord_id="12")),
+    ]
+    embed = session_to_embed.create_session_embed(session, SESSION_URL)
+    assert embed.fields[1].value == "<#1253767145725235229>"
+
+
+def test_embed_fields_room_borrowed_from_a_sprint(session: Session) -> None:
+    """Test the 'Stream' field does not link all sprints to the channel of one of them."""
+    django = _sprint(session, "Django", Room(name="Sprint-Django", discord_id="11"))
+    toolkit = _sprint(session, "Toolkit", Room(name="Sprint-Toolkit", discord_id="12"))
+    session.slot.room = django.room
+    session.sprints = [django, toolkit]
+    embed = session_to_embed.create_session_embed(session, SESSION_URL)
+    assert embed.fields[1].name == "Stream"
+    assert embed.fields[1].value == "See the list above"
+    assert embed.description.startswith("- **Django** in <#11>\n- **Toolkit** in <#12>")
+
+
+def test_embed_fields_room_name_escaped(session: Session) -> None:
+    """Test the 'Stream' field keeps the markdown characters of a room's name."""
+    session.slot.room = Room(name="Track_A_Main")
+    embed = session_to_embed.create_session_embed(session, SESSION_URL)
+    assert embed.fields[1].value == "Track\\_A\\_Main"
+
+
+@pytest.mark.parametrize("discord_id", [None, "", "main-stream", "-5", "0", str(2**64)])
 def test_embed_fields_room_without_channel(session: Session, discord_id: str | None) -> None:
     """Test the 'Stream' field of the embed names a room that has no usable channel id."""
     session.slot.room = Room(name="Main Stream", discord_id=discord_id)
@@ -236,7 +268,7 @@ def test_embed_fields_duration_from_slot(session: Session) -> None:
     assert embed.fields[3].value == "45 minutes"
 
 
-@pytest.mark.parametrize("youtube_url", [None, ""])
+@pytest.mark.parametrize("youtube_url", [None, "", " "])
 def test_embed_fields_no_livestream(session: Session, youtube_url: str | None) -> None:
     """Test the embed has no 'Livestream' field for a session without a YouTube link."""
     session.youtube_url = youtube_url
@@ -252,7 +284,7 @@ def test_embed_fields_no_livestream(session: Session, youtube_url: str | None) -
 
 def test_embed_fields_livestream_url(session: Session) -> None:
     """Test the 'Livestream' field of the embed, which comes last."""
-    session.youtube_url = "https://livestream.url"
+    session.youtube_url = " https://livestream.url\n"
     embed = session_to_embed.create_session_embed(session, SESSION_URL)
     assert len(embed.fields) == 6
     assert embed.fields[5].name == "Livestream"
