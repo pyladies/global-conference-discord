@@ -184,7 +184,16 @@ def test_embed_fields_start_time(session: Session) -> None:
 
 
 def test_embed_fields_room(session: Session) -> None:
-    """Test the 'Stream' field of the embed."""
+    """Test the 'Stream' field of the embed links to the room's channel."""
+    embed = session_to_embed.create_session_embed(session, SESSION_URL)
+    assert embed.fields[1].name == "Stream"
+    assert embed.fields[1].value == "<#1253767145725235229>"
+
+
+@pytest.mark.parametrize("discord_id", [None, "", "main-stream"])
+def test_embed_fields_room_without_channel(session: Session, discord_id: str | None) -> None:
+    """Test the 'Stream' field of the embed names a room that has no usable channel id."""
+    session.slot.room = Room(name="Main Stream", discord_id=discord_id)
     embed = session_to_embed.create_session_embed(session, SESSION_URL)
     assert embed.fields[1].name == "Stream"
     assert embed.fields[1].value == "Main Stream"

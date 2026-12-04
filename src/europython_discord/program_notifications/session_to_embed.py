@@ -122,12 +122,18 @@ def _format_footer(start_time: datetime) -> str:
 
 
 def _format_room(room: Room | None) -> str:
-    """Format the room name for a Discord embed.
+    """Format the room for a Discord embed, as a link to its channel when it has one.
+
+    Discord shows a channel mention as the channel's own name, which people can click.
 
     :param room: The room, or None for a session in all rooms
-    :return: The name of the room
+    :return: A mention of the room's channel, or the name of a room without one
     """
-    return room.name if room else "All rooms"
+    if room is None:
+        return "All rooms"
+    if room.discord_id and room.discord_id.isdecimal():
+        return f"<#{room.discord_id}>"
+    return room.name
 
 
 def _format_level(level: str | None) -> str:
