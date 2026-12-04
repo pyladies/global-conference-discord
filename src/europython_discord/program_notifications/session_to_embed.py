@@ -138,6 +138,8 @@ def _format_room(room: Room | None) -> str:
         channel_id = int(room.discord_id)
     except ValueError:
         return room.name
+    if channel_id <= 0:
+        return room.name
     return f"<#{channel_id}>"
 
 

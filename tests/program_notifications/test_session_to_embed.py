@@ -197,7 +197,7 @@ def test_embed_fields_room_id_with_whitespace(session: Session) -> None:
     assert embed.fields[1].value == "<#1253767145725235229>"
 
 
-@pytest.mark.parametrize("discord_id", [None, "", "main-stream"])
+@pytest.mark.parametrize("discord_id", [None, "", "main-stream", "-5", "0"])
 def test_embed_fields_room_without_channel(session: Session, discord_id: str | None) -> None:
     """Test the 'Stream' field of the embed names a room that has no usable channel id."""
     session.slot.room = Room(name="Main Stream", discord_id=discord_id)
