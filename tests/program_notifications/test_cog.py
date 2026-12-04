@@ -1113,3 +1113,16 @@ async def test_purge_includes_a_room_in_a_voice_channel(cog, channels):
     await cog.purge_all_room_channels()
 
     assert channels[MAIN_ID].purged
+
+
+@pytest.mark.parametrize("discord_id", [None, "", "not-an-id", "999999999999"])
+async def test_kind_channel_takes_the_post_of_a_room_without_a_channel(
+    workshops_cog, channels, monkeypatch, discord_id
+):
+    # the room's channel is not there to say which server: the name is looked up on all
+    [workshop] = upcoming(workshops_cog, monkeypatch, "intro-to-pandas")
+    workshop.slot.room.discord_id = discord_id
+
+    await workshops_cog.notify_sessions.coro(workshops_cog)
+
+    assert len(channels[WORKSHOPS_ID].sent) == 1
