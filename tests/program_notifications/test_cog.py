@@ -49,6 +49,7 @@ class FakeBot:
     def __init__(self, channels: dict[int, FakeChannel], *, ready: bool = True) -> None:
         self.channels = channels
         self.ready = ready
+        self.guilds = [FakeGuild()]
 
     def is_ready(self) -> bool:
         return self.ready
@@ -945,4 +946,14 @@ async def test_purge_leaves_kind_channels_alone_on_several_servers(workshops_cog
 
     assert "The bot is on several servers" in caplog.text
     assert not channels[WORKSHOPS_ID].purged
+    assert channels[MAIN_ID].purged
+
+
+async def test_purge_leaves_a_voice_channel_alone(workshops_cog, channels):
+    voice = VoiceChannel.__new__(VoiceChannel)
+    voice.name = "workshops"
+    channels[WORKSHOPS_ID] = voice  # purge() would fail on this bare object
+
+    await workshops_cog.purge_all_room_channels()
+
     assert channels[MAIN_ID].purged

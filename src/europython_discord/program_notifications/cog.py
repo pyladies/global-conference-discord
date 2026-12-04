@@ -366,12 +366,14 @@ class ProgramNotificationsCog(commands.Cog):
         # the channels of session types as well, so that test posts do not pile up there.
         # They are found by name: with the bot on several servers that could be the
         # channel of another server, so they are left alone then.
-        if len(getattr(self.bot, "guilds", [])) > 1:
+        kinds = self.config.kind_channel_names
+        if kinds and len(self.bot.guilds) > 1:
             _logger.warning("The bot is on several servers, not purging the session type channels")
         else:
-            channels += [self._get_kind_channel(kind) for kind in self.config.kind_channel_names]
+            channels += [self._get_kind_channel(kind) for kind in kinds]
         for channel in channels:
-            if channel is None or not hasattr(channel, "purge"):
+            # not the chat of a voice channel that has the name of a type's channel
+            if channel is None or not _is_text_channel(channel):
                 continue
             try:
                 await channel.purge()
