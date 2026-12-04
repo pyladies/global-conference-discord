@@ -29,7 +29,7 @@ def _posting_problem(channel: TextChannel) -> str | None:
 
 def _is_text_channel(channel: object) -> bool:
     """Return whether this is a channel for messages, not a category, forum or voice channel."""
-    return hasattr(channel, "send") and not isinstance(channel, VoiceChannel | StageChannel)
+    return hasattr(channel, "send") and not isinstance(channel, (VoiceChannel, StageChannel))
 
 
 class ProgramNotificationsCog(commands.Cog):
