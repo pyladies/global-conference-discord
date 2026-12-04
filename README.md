@@ -206,6 +206,9 @@ What to expect:
   the test server. For a room with no id yet, the log says `No Discord channel id set for room ...`.
   For a room with the id of a channel on the conference server, it says
   `Discord channel ... not found`. Either way the bot carries on.
+* The "Stream" field of an announcement links to the room's channel. For a room with the id of a
+  channel on the conference server it shows `#unknown`, because the test server has no such
+  channel. For a room with no id it shows the room's name.
 * To try the room and sprint channels, put a test channel's id on the room in the portal for the
   time of the dry run, and set it back afterwards. The portal is the live source for the
   production bot, so only do this while that bot is not running. The bot does not clear sprint

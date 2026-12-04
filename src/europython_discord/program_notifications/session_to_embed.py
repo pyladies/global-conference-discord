@@ -131,9 +131,14 @@ def _format_room(room: Room | None) -> str:
     """
     if room is None:
         return "All rooms"
-    if room.discord_id and room.discord_id.isdecimal():
-        return f"<#{room.discord_id}>"
-    return room.name
+    if not room.discord_id:
+        return room.name
+    try:
+        # the same reading of the id as the cog's, which posts in this channel
+        channel_id = int(room.discord_id)
+    except ValueError:
+        return room.name
+    return f"<#{channel_id}>"
 
 
 def _format_level(level: str | None) -> str:
