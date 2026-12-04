@@ -175,7 +175,8 @@ program from the portal.
 > ones.
 
 1. Set up a test server and bot as described above. The server needs the channel named in
-   `main_notification_channel_name` of [test-config.toml](./test-config.toml).
+   `main_notification_channel_name` of [test-config.toml](./test-config.toml), and the text
+   channels named under `kind_channel_names` there (`workshops`).
 2. Start the mock Pretix server in another terminal, as in
    [Pretix Client Setup](docs/pretix-client-setup.md):
 

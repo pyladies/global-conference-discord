@@ -256,8 +256,9 @@ class ProgramNotificationsCog(commands.Cog):
 
         A missing channel, or one that turns the post down, is logged and does not stop
         the notifier: the room and type channels still get their posts. A lost connection
-        is left to the task loop, which runs the notifier again when it is back. That is
-        safe here, before the session is marked as announced.
+        is left to the task loop, which tries again with a growing delay, so the session
+        is announced if it has not started by then. That is safe here, before the session
+        is marked as announced.
         """
         name = self.config.main_notification_channel_name
         channel = discord_get(self.bot.get_all_channels(), name=name)
@@ -355,8 +356,13 @@ class ProgramNotificationsCog(commands.Cog):
         # the channels of session types as well, so that test posts do not pile up there
         for kind in self.config.kind_channel_names:
             channel = self._get_kind_channel(kind)
-            if channel is not None and _is_text_channel(channel):
+            if channel is None or not _is_text_channel(channel):
+                continue
+            try:
                 await channel.purge()
+            except HTTPException as e:
+                # such as missing Manage Messages: the dry run goes on without the clean-up
+                _logger.warning(f"Could not purge #{channel.name} for {kind} sessions: {e}")
         _logger.info("Purged all room channels.")
 
     def _get_room_channel(self, room: Room) -> TextChannel | None:

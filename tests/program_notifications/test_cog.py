@@ -877,9 +877,23 @@ async def test_lost_connection_to_a_room_channel_does_not_stop_the_others(
 
 
 async def test_purge_includes_the_channels_of_kinds(workshops_cog, channels):
-    channels[WORKSHOPS_ID + 1] = FakeForum("workshops")  # has no purge()
-
     await workshops_cog.purge_all_room_channels()
 
     assert channels[WORKSHOPS_ID].purged
     assert not channels[1].purged
+
+
+class NoPurgeChannel(FakeChannel):
+    async def purge(self) -> None:
+        response = type("Response", (), {"status": 403, "reason": "Forbidden"})()
+        raise Forbidden(response, "Missing Permissions")
+
+
+@pytest.mark.parametrize("channel", [FakeForum("workshops"), NoPurgeChannel("workshops")])
+async def test_purge_goes_on_past_a_kind_channel_it_cannot_purge(workshops_cog, channels, channel):
+    channels[WORKSHOPS_ID] = channel  # a forum has no purge()
+
+    await workshops_cog.purge_all_room_channels()
+
+    assert channels[MAIN_ID].purged
+    assert channels[ACTIVITIES_ID].purged
