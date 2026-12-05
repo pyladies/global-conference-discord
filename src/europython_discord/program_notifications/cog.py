@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+from datetime import timedelta
 
 from discord import Client, Embed, HTTPException, StageChannel, TextChannel, Thread, VoiceChannel
 from discord.ext import commands, tasks
@@ -12,6 +13,7 @@ from europython_discord.program_notifications.models import Room, Session
 # from europython_discord.program_notifications.livestream_connector import LivestreamConnector
 from europython_discord.program_notifications.program_connector import (
     _SPRINT_KIND_CODE,
+    NOTICE,
     ProgramConnector,
 )
 
@@ -55,7 +57,7 @@ def _when(session: Session) -> str:
     A session with a YouTube stream is announced when it starts, any other 5 minutes
     ahead: see ``ProgramConnector.get_upcoming_sessions``.
     """
-    return "now" if session.livestream_url else "in 5 minutes"
+    return "now" if session.livestream_url else f"in {NOTICE // timedelta(minutes=1)} minutes"
 
 
 def _clean_name(configured: str) -> str:

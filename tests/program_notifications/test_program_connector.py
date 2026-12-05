@@ -106,6 +106,44 @@ async def test_parse_schedule_combines_sprints(program_connector, mock_schedule)
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("entry_url", [None, "", " "])
+async def test_combined_sprints_take_a_sprints_link_when_the_slot_entry_has_none(
+    program_connector, mock_schedule, entry_url
+):
+    link = "https://www.youtube.com/watch?v=toolkit"
+    mock_schedule["sessions"] = [
+        _sprint_entry("django-sprint", SPRINT, "Sprints 1"),
+        {
+            **_sprint_entry("sprint-sessions", OTHER, "Sprint", is_content=False),
+            "youtube_url": entry_url,
+        },
+        {**_sprint_entry("toolkit-sprint", SPRINT, "Sprints 2"), "youtube_url": f" {link} "},
+    ]
+
+    sessions_by_day = await program_connector.parse_schedule(mock_schedule)
+
+    [session] = sessions_by_day[date(2026, 11, 9)]
+    assert session.livestream_url == link
+
+
+@pytest.mark.asyncio
+async def test_combined_sprints_prefer_the_link_of_the_slot_entry(program_connector, mock_schedule):
+    link = "https://www.youtube.com/watch?v=sprints"
+    mock_schedule["sessions"] = [
+        {**_sprint_entry("django-sprint", SPRINT, "Sprints 1"), "youtube_url": "https://x.example"},
+        {
+            **_sprint_entry("sprint-sessions", OTHER, "Sprint", is_content=False),
+            "youtube_url": link,
+        },
+    ]
+
+    sessions_by_day = await program_connector.parse_schedule(mock_schedule)
+
+    [session] = sessions_by_day[date(2026, 11, 9)]
+    assert session.livestream_url == link
+
+
+@pytest.mark.asyncio
 async def test_parse_schedule_combines_sprints_without_slot_entry(program_connector, mock_schedule):
     mock_schedule["sessions"] = [
         _sprint_entry("django-sprint", SPRINT, "Sprints 1", "Tim"),

@@ -83,8 +83,9 @@ def _combined_session(umbrella: Session | None, sprints: list[Session]) -> Sessi
             "level": levels.pop() if len(levels) == 1 else None,
             "duration_minutes": None,  # the length of the slot, not of one sprint
             "summary_md": "",
-            "youtube_url": base.youtube_url
-            or next((s.youtube_url for s in sprints if s.youtube_url), None),
+            # a blank link on the slot's own entry does not hide a sprint's link
+            "youtube_url": base.livestream_url
+            or next((s.livestream_url for s in sprints if s.livestream_url), None),
             "presenters": list(presenters.values()),
             # a sprint lasts the whole slot, whatever its own duration says
             "sprints": [sprint.model_copy(update={"duration_minutes": None}) for sprint in sprints],

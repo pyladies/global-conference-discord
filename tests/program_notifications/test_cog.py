@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import json
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
 from discord import ClientException, Forbidden, Thread, VoiceChannel
 
+from europython_discord.program_notifications import cog as cog_module
 from europython_discord.program_notifications.cog import ProgramNotificationsCog, _is_text_channel
 from europython_discord.program_notifications.config import ProgramNotificationsConfig
 from europython_discord.program_notifications.models import Room
@@ -128,6 +130,13 @@ async def test_session_in_a_room(cog, channels, monkeypatch):
         "# Starting in 5 minutes @ Main Stream"
     ]
     assert channels[ACTIVITIES_ID].sent == []
+
+
+def test_wording_follows_the_length_of_the_notice(cog, monkeypatch):
+    [talk] = upcoming(cog, monkeypatch, "testing-in-python")
+    monkeypatch.setattr(cog_module, "NOTICE", timedelta(minutes=10))
+
+    assert cog_module._when(talk) == "in 10 minutes"
 
 
 async def test_session_in_all_rooms(cog, channels, monkeypatch):
