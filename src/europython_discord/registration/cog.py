@@ -190,7 +190,7 @@ class RegistrationView(discord.ui.View):
         custom_id=REGISTRATION_BUTTON_ID,
     )
     async def register(self, interaction: Interaction, _button: discord.ui.Button) -> None:
-        if not self.cog.restored:
+        if not self.cog.form_open:
             # the tickets that are already registered are not known yet
             await interaction.response.send_message(
                 "The registration bot is starting. Please try again in a minute.", ephemeral=True
@@ -216,15 +216,21 @@ class RegistrationCog(commands.Cog):
             cache_file=self.config.pretix_cache_file,
         )
         self.registration_logger = RegistrationLogger(self.config.registered_cache_file)
-        # whether the registered tickets have been read back from the registration log channel
-        self.restored = False
+        # whether the button opens the form: not before the registered tickets have been
+        # looked up in the registration log channel
+        self.form_open = False
+        # whether all of them have been read, if not the next on_ready tries again
+        self._restore_complete = False
         self._ready_lock = asyncio.Lock()
         _logger.info("Cog 'Registration' has been initialized")
 
     @commands.Cog.listener()
     async def on_ready(self) -> None:
-        # on_ready is also triggered after reconnecting: one at a time, so that a second
-        # call finds the form of the first one instead of posting another
+        """Restore the registered tickets and post the form, also after reconnecting.
+
+        One call at a time, so that a second one finds the form of the first instead of
+        posting another.
+        """
         async with self._ready_lock:
             await self._on_ready()
 
@@ -273,9 +279,10 @@ class RegistrationCog(commands.Cog):
 
         The log file does not survive a restart where the file system is ephemeral, the
         messages of the channel do. Without them the registration still works, only a
-        ticket that was registered before the restart is not refused.
+        ticket that was registered before the restart is not refused. So the form opens
+        even if the channel cannot be read, and the next on_ready reads it again.
         """
-        if self.restored:  # on_ready is also triggered after reconnecting
+        if self._restore_complete:
             return
         channel = discord_get(
             self.bot.get_all_channels(), name=self.config.registration_log_channel_name
@@ -285,7 +292,7 @@ class RegistrationCog(commands.Cog):
                 "Registration log channel %r not found, the registered tickets are not restored",
                 self.config.registration_log_channel_name,
             )
-            self.restored = True
+            self.form_open = True
             return
 
         entries = 0
@@ -296,8 +303,12 @@ class RegistrationCog(commands.Cog):
                 match = REGISTERED_LOG_ENTRY.match(message.content)
                 if match is None:
                     continue
-                name = ast.literal_eval(match["name"])
-                order = ast.literal_eval(match["order"])
+                try:
+                    name = ast.literal_eval(match["name"])
+                    order = ast.literal_eval(match["order"])
+                except (ValueError, SyntaxError):
+                    _logger.warning("Could not read the registration of %s", message.jump_url)
+                    continue
                 self.registration_logger.restore(
                     self.pretix_connector.candidate_keys(order=order, name=name)
                 )
@@ -306,14 +317,15 @@ class RegistrationCog(commands.Cog):
             # such as a lost connection or no permission to read the history: the form must
             # not stay closed for that
             _logger.exception(
-                "Could not read all the registered tickets from #%s, only %d registrations are "
-                "known: the other tickets can be registered again",
+                "Could not read all the registered tickets from #%s (%d read): the other tickets "
+                "can be registered again until the channel is read after a reconnection",
                 channel.name,
                 entries,
             )
         else:
             _logger.info("Restored %d registrations from #%s", entries, channel.name)
-        self.restored = True
+            self._restore_complete = True
+        self.form_open = True
 
     def _form_channel(self) -> discord.TextChannel | None:
         channel = discord_get(

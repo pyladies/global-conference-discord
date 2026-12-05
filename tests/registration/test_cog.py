@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+import logging
 from types import SimpleNamespace
 
 import pytest
@@ -248,7 +250,7 @@ async def test_registration_works_without_the_log_channel(cog, log_channel, capl
 
     await cog.on_ready()
 
-    assert cog.restored
+    assert cog.form_open
     assert "Registration log channel 'registration-log' not found" in caplog.text
 
 
@@ -292,28 +294,94 @@ async def test_a_logged_registration_is_restored(cog):
 
 
 class BrokenHistoryChannel(FakeChannel):
+    """A channel whose history ends with a lost connection, the first time it is read."""
+
+    def __init__(self, name: str, messages: list[FakeMessage]) -> None:
+        super().__init__(name, messages)
+        self.broken = True
+
     async def history(self, *, limit: int | None):
         async for message in super().history(limit=limit):
             yield message
-        raise OSError("connection lost")
+        if self.broken:
+            self.broken = False
+            raise OSError("connection lost")
 
 
 async def test_the_form_opens_when_the_log_channel_cannot_be_read(cog, form_channel, caplog):
+    caplog.set_level(logging.INFO)
     broken = BrokenHistoryChannel("registration-log", [registered_entry("Jane Doe", "ABC01")])
     cog.bot.channels[-1] = broken
 
     await cog.on_ready()
 
-    assert cog.restored
+    assert cog.form_open
     assert cog.registration_logger.is_registered(ticket("Jane Doe"))
     assert len(form_channel.sent) == 1
-    assert "only 1 registrations are known" in caplog.text
+    assert (
+        "Could not read all the registered tickets from #registration-log (1 read)" in caplog.text
+    )
     assert "Restored" not in caplog.text
+
+
+async def test_a_log_channel_that_could_not_be_read_is_read_again(cog, caplog):
+    caplog.set_level(logging.INFO)
+    broken = BrokenHistoryChannel("registration-log", [])
+    cog.bot.channels[-1] = broken
+    await cog.on_ready()
+    broken.messages.append(registered_entry("Jane Doe", "ABC01"))
+
+    await cog.on_ready()
+
+    assert cog.registration_logger.is_registered(ticket("Jane Doe"))
+    assert "Restored 1 registrations from #registration-log" in caplog.text
+
+
+async def test_an_entry_that_cannot_be_read_is_skipped(cog, log_channel, monkeypatch, caplog):
+    log_channel.messages.append(registered_entry("Jane Doe", "ABC01"))
+    unreadable = registered_entry("John Doe", "ABC02")
+    unreadable.jump_url = "https://discord.example/unreadable"
+    log_channel.messages.append(unreadable)  # the newest, so it is read first
+    literal_eval = cog_module.ast.literal_eval
+
+    def fail_on_john(value: str) -> str:
+        if "John" in value:
+            raise ValueError("malformed")
+        return literal_eval(value)
+
+    monkeypatch.setattr(cog_module.ast, "literal_eval", fail_on_john)
+
+    await cog.on_ready()
+
+    assert cog.registration_logger.is_registered(ticket("Jane Doe"))
+    assert not cog.registration_logger.is_registered(ticket("John Doe", order="ABC02"))
+    assert "https://discord.example/unreadable" in caplog.text
+
+
+class SlowChannel(FakeChannel):
+    """A channel that lets other tasks run at the end of its history, as a request does."""
+
+    async def history(self, *, limit: int | None):
+        async for message in super().history(limit=limit):
+            yield message
+        await asyncio.sleep(0)
+
+
+async def test_two_on_ready_at_the_same_time_post_one_form(cog):
+    slow = SlowChannel("registration-form")
+    cog.bot.channels[0] = slow
+
+    await asyncio.gather(cog.on_ready(), cog.on_ready())
+
+    assert len(slow.sent) == 1
 
 
 async def test_cog_load_registers_the_button(cog):
     await cog.cog_load()
+    running = cog.fetch_pretix_updates.is_running()
     cog.fetch_pretix_updates.cancel()
+
+    assert running
 
     (view,) = cog.bot.views
     assert isinstance(view, RegistrationView)
@@ -326,3 +394,12 @@ async def test_cog_unload_posts_the_offline_notice_without_a_form(cog, form_chan
 
     (message,) = form_channel.sent
     assert "currently offline" in message.content
+
+
+async def test_cog_unload_without_the_form_channel(cog, form_channel, caplog):
+    cog.fetch_pretix_updates.cancel = lambda: None
+    cog.bot.channels.remove(form_channel)
+
+    await cog.cog_unload()
+
+    assert "Registration form channel 'registration-form' not found" in caplog.text
