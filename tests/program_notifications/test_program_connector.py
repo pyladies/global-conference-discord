@@ -629,3 +629,40 @@ async def test_get_schedule_from_unreadable_cache(program_connector, cache_file)
         await f.write(json.dumps({"days": {}}))
 
     assert await program_connector._get_schedule_from_cache() is None
+
+
+@pytest.mark.asyncio
+async def test_parse_schedule_keeps_a_non_content_session_with_a_youtube_stream(program_connector):
+    kind = {"code": "OPENING", "name": "Opening"}
+    opening = {
+        **_sprint_entry("welcome", kind, "Main", is_content=False),
+        "youtube_url": "https://youtu.be/opening",
+    }
+    lunch = _sprint_entry("lunch", {"code": "BREAK", "name": "Break"}, "Main", is_content=False)
+    blank = {**lunch, "slug": "coffee", "youtube_url": "  "}
+
+    sessions_by_day = await program_connector.parse_schedule({"sessions": [opening, lunch, blank]})
+
+    # the breaks are left out, the one with a blank link too
+    [session] = sessions_by_day[date(2026, 11, 9)]
+    assert session.slug == "welcome"
+    assert session.livestream_url == "https://youtu.be/opening"
+
+
+@pytest.mark.asyncio
+async def test_parse_schedule_has_the_sprint_sessions_entry_with_a_stream_once(program_connector):
+    sessions = [
+        {
+            **_sprint_entry("sprint-sessions", OTHER, "Sprint", is_content=False),
+            "youtube_url": "https://youtu.be/sprints",
+        },
+        _sprint_entry("sprint-a", SPRINT, "Sprints 1", "Ada"),
+        _sprint_entry("sprint-b", SPRINT, "Sprints 2", "Bea"),
+    ]
+
+    sessions_by_day = await program_connector.parse_schedule({"sessions": sessions})
+
+    # only as the combined session, not once more as an entry of its own
+    [session] = sessions_by_day[date(2026, 11, 9)]
+    assert session.title == "Sprint Sessions"
+    assert [sprint.slug for sprint in session.sprints] == ["sprint-a", "sprint-b"]
