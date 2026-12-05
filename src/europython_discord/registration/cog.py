@@ -313,7 +313,8 @@ class RegistrationCog(commands.Cog):
             """
         )
 
-        await self._show_in_form_channel(welcome_message, RegistrationView(self))
+        # without the blank lines around it: the form is found again by how it starts
+        await self._show_in_form_channel(welcome_message.strip(), RegistrationView(self))
 
     async def _restore_registered_tickets(self) -> None:
         """Read the registered tickets back from the registration log channel.

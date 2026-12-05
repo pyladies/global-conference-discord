@@ -36,7 +36,7 @@ class FakeMessage:
         self.channel.messages.remove(self)
 
     async def edit(self, *, content: str, view: object) -> None:
-        self.content = content.strip()  # as Discord does
+        self.content = content
         self.view = view
         self.edits += 1
 
@@ -60,7 +60,7 @@ class FakeChannel:
             yield message
 
     async def send(self, content: str, view: object = None) -> None:
-        message = self.add(FakeMessage(BOT_USER, content.strip()))
+        message = self.add(FakeMessage(BOT_USER, content))
         message.view = view
         self.sent.append(message)
 
