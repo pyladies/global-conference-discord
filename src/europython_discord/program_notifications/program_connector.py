@@ -43,6 +43,7 @@ def combine_sprints(sessions: list[Session], warned: set | None = None) -> list[
             sprints_by_slot.setdefault((session.slot.start, session.slot.end), []).append(session)
 
     combined = []
+    umbrellas = []
     for session in sessions:
         if session.kind.code != _SPRINT_KIND_CODE:
             combined.append(session)
@@ -64,7 +65,10 @@ def combine_sprints(sessions: list[Session], warned: set | None = None) -> list[
                 )
 
         combined.append(_combined_session(umbrella, sprints))
-    return combined
+        if umbrella is not None:
+            umbrellas.append(umbrella)
+    # the slot's own entry is announced as the combined session, not once more on its own
+    return [session for session in combined if not any(session is u for u in umbrellas)]
 
 
 def _combined_session(umbrella: Session | None, sprints: list[Session]) -> Session:
@@ -140,14 +144,15 @@ class ProgramConnector:
     async def parse_schedule(self, schedule: dict) -> dict[date, list[Session]]:
         """Parse the portal's sessions and return them grouped by their UTC date.
 
-        Breaks and other non-content slots are left out, and the sprints of a slot
-        are combined into one session.
+        Breaks and other non-content slots are left out, unless they have a YouTube
+        stream: an opening, an award or a closing is on the stream like any session,
+        so it is announced too. The sprints of a slot are combined into one session.
         """
         program: Program = Program.model_validate(schedule)
 
         sessions_by_day = {}
         for session in combine_sprints(program.sessions, self._warned_sprint_slots):
-            if not session.is_content:
+            if not session.is_content and not session.livestream_url:
                 continue
             day = session.start.astimezone(UTC).date()
             sessions_by_day.setdefault(day, []).append(session)
