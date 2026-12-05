@@ -52,6 +52,11 @@ class PretixConnector:
         self.item_names_by_id = cache.item_names_by_id
         self.tickets_by_key.update(cache.tickets_by_key)
 
+    @property
+    def has_data(self) -> bool:
+        """Whether the tickets have been fetched from Pretix since the start."""
+        return self._last_fetch is not None
+
     async def fetch_pretix_data(self) -> None:
         """Fetch order and item data from the Pretix API and cache it."""
         # if called during an ongoing fetch, the caller waits until the fetch is done...

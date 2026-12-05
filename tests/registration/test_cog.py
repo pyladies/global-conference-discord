@@ -28,9 +28,14 @@ class FakeMessage:
         self.content = content
         self.view = None
         self.edits = 0
+        self.jump_url = "https://discord.example/message"
+        self.channel: FakeChannel | None = None
+
+    async def delete(self) -> None:
+        self.channel.messages.remove(self)
 
     async def edit(self, *, content: str, view: object) -> None:
-        self.content = content
+        self.content = content.strip()  # as Discord does
         self.view = view
         self.edits += 1
 
@@ -39,17 +44,23 @@ class FakeChannel:
     def __init__(self, name: str, messages: list[FakeMessage] | None = None) -> None:
         self.name = name
         self.mention = f"<#{name}>"
-        self.messages = messages or []
+        self.messages: list[FakeMessage] = []
         self.sent: list[FakeMessage] = []
+        for message in messages or []:
+            self.add(message)
+
+    def add(self, message: FakeMessage) -> FakeMessage:
+        message.channel = self
+        self.messages.append(message)
+        return message
 
     async def history(self, *, limit: int | None):  # noqa: ARG002
         for message in reversed(self.messages):
             yield message
 
     async def send(self, content: str, view: object = None) -> None:
-        message = FakeMessage(BOT_USER, content.strip())
+        message = self.add(FakeMessage(BOT_USER, content.strip()))
         message.view = view
-        self.messages.append(message)
         self.sent.append(message)
 
     async def purge(self) -> None:
@@ -68,15 +79,25 @@ class FakeBot:
     def add_view(self, view: object) -> None:
         self.views.append(view)
 
+    def is_ready(self) -> bool:
+        return True
+
 
 class FakePretixConnector:
     candidate_keys = staticmethod(PretixConnector.candidate_keys)
 
     def __init__(self, **_kwargs: object) -> None:
-        pass
+        self.has_data = False
+        self.reachable = True
+        self.tickets: list[Ticket] = []
 
     async def fetch_pretix_data(self) -> None:
-        pass
+        if not self.reachable:
+            raise OSError("pretix is down")
+        self.has_data = True
+
+    def get_tickets(self, *, order: str, name: str) -> list[Ticket]:  # noqa: ARG002
+        return self.tickets
 
 
 @pytest.fixture
@@ -106,7 +127,13 @@ class FakeResponse:
         self.message: str | None = None
         self.modal: object = None
 
-    async def send_message(self, content: str, *, ephemeral: bool) -> None:  # noqa: ARG002
+    async def send_message(
+        self,
+        content: str,
+        *,
+        ephemeral: bool,  # noqa: ARG002
+        delete_after: float | None = None,  # noqa: ARG002
+    ) -> None:
         self.message = content
 
     async def send_modal(self, modal: object) -> None:
@@ -114,7 +141,7 @@ class FakeResponse:
 
 
 @pytest.fixture
-def cog(form_channel, log_channel, tmp_path, monkeypatch) -> RegistrationCog:
+async def cog(form_channel, log_channel, tmp_path, monkeypatch) -> RegistrationCog:
     monkeypatch.setenv("PRETIX_TOKEN", "token")
     monkeypatch.setattr(cog_module, "PretixConnector", FakePretixConnector)
     config = RegistrationConfig(
@@ -122,7 +149,7 @@ def cog(form_channel, log_channel, tmp_path, monkeypatch) -> RegistrationCog:
         registration_help_channel_name="registration-help",
         registration_log_channel_name="registration-log",
         pretix_base_url="https://example.com",
-        item_to_roles={},
+        item_to_roles={"General Admission Ticket": ["Participant"]},
         variation_to_roles={},
         pretix_cache_file=tmp_path / "pretix_cache.json",
         registered_cache_file=tmp_path / "registered_log.txt",
@@ -155,7 +182,7 @@ async def test_on_ready_does_not_post_the_form_twice(cog, form_channel):
 
 async def test_on_ready_keeps_the_messages_of_others(cog, form_channel):
     theirs = FakeMessage(OTHER_USER, f"{WELCOME_MESSAGE_TITLE} is what the bot says")
-    form_channel.messages.append(theirs)
+    form_channel.add(theirs)
 
     await cog.on_ready()
 
@@ -189,7 +216,7 @@ async def test_on_ready_without_the_form_channel(cog, form_channel, caplog):
 
 
 async def test_on_ready_restores_the_registered_tickets(cog, log_channel):
-    log_channel.messages.append(registered_entry("Jane Doe", "#abc01-1"))
+    log_channel.add(registered_entry("Jane Doe", "#abc01-1"))
 
     await cog.on_ready()
 
@@ -199,7 +226,7 @@ async def test_on_ready_restores_the_registered_tickets(cog, log_channel):
 
 
 async def test_a_restored_ticket_is_found_with_the_name_in_another_order(cog, log_channel):
-    log_channel.messages.append(registered_entry("Doe Jane", "ABC01"))
+    log_channel.add(registered_entry("Doe Jane", "ABC01"))
 
     await cog.on_ready()
 
@@ -207,8 +234,8 @@ async def test_a_restored_ticket_is_found_with_the_name_in_another_order(cog, lo
 
 
 async def test_a_name_with_quotes_is_restored(cog, log_channel):
-    log_channel.messages.append(registered_entry("Sinéad O'Brien", "ABC01"))
-    log_channel.messages.append(registered_entry("""Jo "J" O'Neil""", "ABC02"))
+    log_channel.add(registered_entry("Sinéad O'Brien", "ABC01"))
+    log_channel.add(registered_entry("""Jo "J" O'Neil""", "ABC02"))
 
     await cog.on_ready()
 
@@ -217,7 +244,7 @@ async def test_a_name_with_quotes_is_restored(cog, log_channel):
 
 
 async def test_failed_registrations_are_not_restored(cog, log_channel):
-    log_channel.messages.append(
+    log_channel.add(
         FakeMessage(
             BOT_USER, ":x: **<@42> ERROR**\nNo ticket found: order='ABC01', name='Jane Doe'"
         )
@@ -229,7 +256,7 @@ async def test_failed_registrations_are_not_restored(cog, log_channel):
 
 
 async def test_entries_written_by_others_are_not_restored(cog, log_channel):
-    log_channel.messages.append(registered_entry("Jane Doe", "ABC01", author=OTHER_USER))
+    log_channel.add(registered_entry("Jane Doe", "ABC01", author=OTHER_USER))
 
     await cog.on_ready()
 
@@ -238,20 +265,30 @@ async def test_entries_written_by_others_are_not_restored(cog, log_channel):
 
 async def test_the_log_channel_is_read_once(cog, log_channel):
     await cog.on_ready()
-    log_channel.messages.append(registered_entry("Jane Doe", "ABC01"))
+    log_channel.add(registered_entry("Jane Doe", "ABC01"))
 
     await cog.on_ready()
 
     assert not cog.registration_logger.is_registered(ticket("Jane Doe"))
 
 
-async def test_registration_works_without_the_log_channel(cog, log_channel, caplog):
+async def test_the_form_stays_closed_without_the_log_channel(cog, log_channel, caplog):
     cog.bot.channels.remove(log_channel)
 
     await cog.on_ready()
 
-    assert cog.form_open
+    assert not cog.form_open
     assert "Registration log channel 'registration-log' not found" in caplog.text
+
+
+async def test_entries_written_by_others_are_reported(cog, log_channel, caplog):
+    log_channel.add(registered_entry("Jane Doe", "ABC01", author=OTHER_USER))
+    log_channel.add(registered_entry("John Doe", "ABC02", author=OTHER_USER))
+    log_channel.add(FakeMessage(OTHER_USER, "thanks for the help!"))
+
+    await cog.on_ready()
+
+    assert "Left out 2 registrations in #registration-log" in caplog.text
 
 
 async def test_the_button_waits_for_the_registered_tickets(cog):
@@ -308,53 +345,72 @@ class BrokenHistoryChannel(FakeChannel):
             raise OSError("connection lost")
 
 
-async def test_the_form_opens_when_the_log_channel_cannot_be_read(cog, form_channel, caplog):
+async def test_the_form_stays_closed_when_the_log_channel_cannot_be_read(cog, form_channel, caplog):
     caplog.set_level(logging.INFO)
     broken = BrokenHistoryChannel("registration-log", [registered_entry("Jane Doe", "ABC01")])
     cog.bot.channels[-1] = broken
 
     await cog.on_ready()
 
-    assert cog.form_open
-    assert cog.registration_logger.is_registered(ticket("Jane Doe"))
-    assert len(form_channel.sent) == 1
+    assert not cog.form_open
+    assert len(form_channel.sent) == 1  # the form is there, its button asks to try again
     assert (
         "Could not read all the registered tickets from #registration-log (1 read)" in caplog.text
     )
     assert "Restored" not in caplog.text
 
 
-async def test_a_log_channel_that_could_not_be_read_is_read_again(cog, caplog):
+async def test_the_periodic_update_reads_the_log_channel_again(cog, caplog):
     caplog.set_level(logging.INFO)
-    broken = BrokenHistoryChannel("registration-log", [])
+    broken = BrokenHistoryChannel("registration-log", [registered_entry("Jane Doe", "ABC01")])
     cog.bot.channels[-1] = broken
     await cog.on_ready()
-    broken.messages.append(registered_entry("Jane Doe", "ABC01"))
 
-    await cog.on_ready()
+    await cog.fetch_pretix_updates()
 
+    assert cog.form_open
     assert cog.registration_logger.is_registered(ticket("Jane Doe"))
     assert "Restored 1 registrations from #registration-log" in caplog.text
 
 
-async def test_an_entry_that_cannot_be_read_is_skipped(cog, log_channel, monkeypatch, caplog):
-    log_channel.messages.append(registered_entry("Jane Doe", "ABC01"))
-    unreadable = registered_entry("John Doe", "ABC02")
-    unreadable.jump_url = "https://discord.example/unreadable"
-    log_channel.messages.append(unreadable)  # the newest, so it is read first
-    literal_eval = cog_module.ast.literal_eval
+async def test_the_periodic_update_does_not_read_the_log_channel_before_the_bot_is_ready(cog):
+    cog.bot.is_ready = lambda: False
 
-    def fail_on_john(value: str) -> str:
-        if "John" in value:
-            raise ValueError("malformed")
-        return literal_eval(value)
+    await cog.fetch_pretix_updates()
 
-    monkeypatch.setattr(cog_module.ast, "literal_eval", fail_on_john)
+    assert not cog.form_open
+
+
+async def test_the_form_stays_closed_until_the_tickets_are_fetched(cog, form_channel, caplog):
+    cog.pretix_connector.reachable = False
 
     await cog.on_ready()
 
+    assert not cog.form_open
+    assert len(form_channel.sent) == 1
+    assert "Could not fetch the pretix data" in caplog.text
+
+    cog.pretix_connector.reachable = True
+    await cog.fetch_pretix_updates()
+
+    assert cog.form_open
+
+
+async def test_an_entry_that_cannot_be_read_is_skipped(cog, log_channel, caplog):
+    log_channel.add(registered_entry("Jane Doe", "ABC01"))
+    # `\x` is no escape sequence: the newest entry, so it is read first
+    unreadable = log_channel.add(
+        FakeMessage(
+            BOT_USER,
+            ":white_check_mark: **<@42> REGISTERED**\nname='\\x' order='ABC02' roles=[]",
+        )
+    )
+    unreadable.jump_url = "https://discord.example/unreadable"
+
+    await cog.on_ready()
+
+    assert cog.form_open
     assert cog.registration_logger.is_registered(ticket("Jane Doe"))
-    assert not cog.registration_logger.is_registered(ticket("John Doe", order="ABC02"))
     assert "https://discord.example/unreadable" in caplog.text
 
 
@@ -403,3 +459,114 @@ async def test_cog_unload_without_the_form_channel(cog, form_channel, caplog):
     await cog.cog_unload()
 
     assert "Registration form channel 'registration-form' not found" in caplog.text
+
+
+async def test_on_ready_finds_the_form_of_another_year(cog, form_channel):
+    old = form_channel.add(FakeMessage(BOT_USER, "## Welcome to PyLadiesCon 2025 on Discord!"))
+
+    await cog.on_ready()
+
+    assert form_channel.messages == [old]
+    assert old.content.startswith(WELCOME_MESSAGE_TITLE)
+    assert isinstance(old.view, RegistrationView)
+
+
+async def test_on_ready_deletes_the_older_forms(cog, form_channel):
+    older = form_channel.add(FakeMessage(BOT_USER, "an older form"))
+    theirs = form_channel.add(FakeMessage(OTHER_USER, "hello"))
+    newest = form_channel.add(FakeMessage(BOT_USER, "the newest form"))
+
+    await cog.on_ready()
+
+    assert older not in form_channel.messages
+    assert form_channel.messages == [theirs, newest]
+    assert newest.content.startswith(WELCOME_MESSAGE_TITLE)
+    assert not form_channel.sent
+
+
+async def test_on_ready_without_the_help_channel(cog, form_channel, caplog):
+    del cog.bot.channels[1]
+
+    await cog.on_ready()
+
+    (message,) = form_channel.sent
+    assert "In the #registration-help channel" in message.content
+    assert "Channel 'registration-help' not found" in caplog.text
+
+
+class FakeMember:
+    mention = "<@42>"
+    roles = ()
+
+    def __init__(self, *, fails: bool = False) -> None:
+        self.fails = fails
+        self.nick: str | None = None
+        self.added_roles: list[object] = []
+
+    async def edit(self, *, nick: str) -> None:
+        await asyncio.sleep(0)  # as a request does: another submission can run meanwhile
+        if self.fails:
+            raise OSError("connection lost")
+        self.nick = nick
+
+    async def add_roles(self, *roles: object) -> None:
+        self.added_roles.extend(roles)
+
+
+def submission(cog: RegistrationCog, member: FakeMember) -> tuple[RegistrationForm, object]:
+    """Build a form filled in with the ticket of Jane Doe, and the interaction that submits it."""
+    cog.pretix_connector.tickets = [ticket("Jane Doe")]
+    form = RegistrationForm(
+        config=cog.config,
+        pretix_connector=cog.pretix_connector,
+        registration_logger=cog.registration_logger,
+    )
+    form.name_field._value = "Jane Doe"
+    form.order_field._value = "ABC01"
+    guild = SimpleNamespace(
+        roles=[SimpleNamespace(name="Participant")], channels=cog.bot.get_all_channels()
+    )
+    interaction = SimpleNamespace(client=cog.bot, user=member, guild=guild, response=FakeResponse())
+    return form, interaction
+
+
+async def test_a_registration_is_logged_and_remembered(cog, log_channel):
+    member = FakeMember()
+    form, interaction = submission(cog, member)
+
+    await form.on_submit(interaction)
+
+    assert member.nick == "Jane Doe"
+    assert [role.name for role in member.added_roles] == ["Participant"]
+    assert "you are now registered" in interaction.response.message
+    assert "REGISTERED" in log_channel.sent[0].content
+    assert cog.registration_logger.is_registered(ticket("Jane Doe"))
+
+
+async def test_two_accounts_cannot_register_one_ticket_at_the_same_time(cog, log_channel):
+    first, second = FakeMember(), FakeMember()
+    first_form, first_interaction = submission(cog, first)
+    second_form, second_interaction = submission(cog, second)
+
+    await asyncio.gather(
+        first_form.on_submit(first_interaction), second_form.on_submit(second_interaction)
+    )
+
+    assert first.added_roles
+    assert not second.added_roles
+    assert second.nick is None
+    assert "You have already registered." in second_interaction.response.message
+    assert [("REGISTERED" in m.content) for m in log_channel.sent] == [False, True]
+
+
+async def test_a_failed_registration_can_be_tried_again(cog):
+    form, interaction = submission(cog, FakeMember(fails=True))
+    with pytest.raises(OSError, match="connection lost"):
+        await form.on_submit(interaction)
+
+    member = FakeMember()
+    form, interaction = submission(cog, member)
+    await form.on_submit(interaction)
+
+    assert member.added_roles
+    assert cog.registration_logger.is_registered(ticket("Jane Doe"))

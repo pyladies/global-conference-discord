@@ -302,7 +302,9 @@ deploy. `worker*` is the plain long-running shape.
   rebuild themselves from the APIs. The registered-tickets log resets too, so on startup the
   bot reads the registered tickets back from the successful registrations in the registration log
   channel. **Do not delete the bot's messages in that channel**: a ticket whose message is gone can be
-  registered again after the next restart.
+  registered again after the next restart. Until the channel is read and the tickets are fetched
+  from Pretix, the button of the form asks to try again in a minute; the bot tries both again every
+  minute, so look at the log if the form stays closed.
 * Configuration is the committed `prod-config.toml` baked into the image, together with
   `livestreams.toml` and any other runtime `*.toml` file in the repository root (`test-*.toml` files
   are excluded). Changing any of them means a merge to `main` and the automatic redeploy that follows.
