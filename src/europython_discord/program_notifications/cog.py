@@ -9,7 +9,10 @@ from europython_discord.program_notifications import session_to_embed
 from europython_discord.program_notifications.config import ProgramNotificationsConfig
 from europython_discord.program_notifications.models import Room, Session
 #from europython_discord.program_notifications.livestream_connector import LivestreamConnector
-from europython_discord.program_notifications.program_connector import ProgramConnector
+from europython_discord.program_notifications.program_connector import (
+    _SPRINT_KIND_CODE,
+    ProgramConnector,
+)
 
 _logger = logging.getLogger(__name__)
 
@@ -267,9 +270,11 @@ class ProgramNotificationsCog(commands.Cog):
 
         Most likely a typo in the config: its channel would never get a post.
         """
+        if self._checked_kinds:
+            return
         days = (self.program_connector.sessions_by_day or {}).values()
         sessions = [session for day in days for session in day]
-        if self._checked_kinds or not sessions:
+        if not sessions:
             return
         self._checked_kinds = True
         kinds = {s.kind.code for session in sessions for s in (session, *session.sprints)}
@@ -333,13 +338,16 @@ class ProgramNotificationsCog(commands.Cog):
 
         Whatever goes wrong, the answer is False, so that the session is announced in
         its room's channel. So it is for a channel that already has a sprint's own post,
-        and for one that is the session's own room's channel: the room's post covers it.
+        for one that is the session's own room's channel, and for a sprint alone in its
+        slot: the room's post covers it.
 
         The channel is looked up by name on the server of the session's room, so that a
         bot on several servers does not post in a channel of that name on another one.
         """
         kind = session.kind.code
-        if kind not in self.config.kind_channel_names:
+        # a sprint alone in its slot is its own post: it stays in its own room's channel
+        lone_sprint = kind == _SPRINT_KIND_CODE and not session.sprints
+        if kind not in self.config.kind_channel_names or lone_sprint:
             return False
         room = session.room
         room_channel = self.bot.get_channel(room.channel_id) if room and room.channel_id else None

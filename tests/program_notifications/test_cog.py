@@ -808,6 +808,22 @@ async def test_sprint_is_not_posted_twice_in_a_channel_of_its_type(cog, channels
     assert [embed.title for _, embed in channels[13].sent] == ["Sprint Sessions"]
 
 
+async def test_sprint_alone_in_its_slot_posts_in_its_own_room(cog, channels, monkeypatch):
+    channels[SPRINT_1_ID] = FakeChannel("sprint-django")
+    channels[13] = FakeChannel("sprints-general")
+    cog.config.kind_channel_names = {"SPRINT": "sprints-general"}
+    connector = cog.program_connector
+    lone = _sprint("django-sprint", "SPRINT", "Sprints 1", str(SPRINT_1_ID))
+    connector.sessions_by_day = await connector.parse_schedule({"sessions": [lone]})
+    upcoming(cog, monkeypatch, "django-sprint")
+
+    await cog.notify_sessions.coro(cog)
+
+    # it is not combined with others, so the room's post is the only one it has
+    assert [embed.title for _, embed in channels[SPRINT_1_ID].sent] == ["Django Sprint"]
+    assert channels[13].sent == []
+
+
 async def test_missing_main_channel_does_not_stop_the_room_channels(
     cog, channels, monkeypatch, caplog
 ):
