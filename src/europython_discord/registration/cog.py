@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ast
+import asyncio
 import logging
 import os
 import re
@@ -217,10 +218,17 @@ class RegistrationCog(commands.Cog):
         self.registration_logger = RegistrationLogger(self.config.registered_cache_file)
         # whether the registered tickets have been read back from the registration log channel
         self.restored = False
+        self._ready_lock = asyncio.Lock()
         _logger.info("Cog 'Registration' has been initialized")
 
     @commands.Cog.listener()
     async def on_ready(self) -> None:
+        # on_ready is also triggered after reconnecting: one at a time, so that a second
+        # call finds the form of the first one instead of posting another
+        async with self._ready_lock:
+            await self._on_ready()
+
+    async def _on_ready(self) -> None:
         await self._restore_registered_tickets()
         await self.pretix_connector.fetch_pretix_data()
 
@@ -294,9 +302,17 @@ class RegistrationCog(commands.Cog):
                     self.pretix_connector.candidate_keys(order=order, name=name)
                 )
                 entries += 1
-        except discord.HTTPException:
-            _logger.exception("Could not read all the registered tickets from #%s", channel.name)
-        _logger.info("Restored %d registrations from #%s", entries, channel.name)
+        except Exception:
+            # such as a lost connection or no permission to read the history: the form must
+            # not stay closed for that
+            _logger.exception(
+                "Could not read all the registered tickets from #%s, only %d registrations are "
+                "known: the other tickets can be registered again",
+                channel.name,
+                entries,
+            )
+        else:
+            _logger.info("Restored %d registrations from #%s", entries, channel.name)
         self.restored = True
 
     def _form_channel(self) -> discord.TextChannel | None:

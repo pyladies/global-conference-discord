@@ -9,6 +9,7 @@ from europython_discord.registration.cog import (
     REGISTRATION_BUTTON_ID,
     WELCOME_MESSAGE_TITLE,
     RegistrationCog,
+    RegistrationForm,
     RegistrationView,
 )
 from europython_discord.registration.config import RegistrationConfig
@@ -270,3 +271,58 @@ async def test_the_button_opens_the_form_once_ready(cog):
 
     assert response.message is None
     assert response.modal is not None
+
+
+async def test_a_logged_registration_is_restored(cog):
+    """The line written to the log channel is the one that the restore understands."""
+    form = RegistrationForm(
+        config=cog.config,
+        pretix_connector=cog.pretix_connector,
+        registration_logger=cog.registration_logger,
+    )
+    interaction = SimpleNamespace(client=cog.bot, user=SimpleNamespace(mention="<@42>"))
+    roles = [SimpleNamespace(name="Participant"), SimpleNamespace(name="Speaker")]
+
+    await form.log_registration_to_channel(
+        interaction, name="Jane O'Doe", order="#abc01-1", roles=roles
+    )
+    await cog.on_ready()
+
+    assert cog.registration_logger.is_registered(ticket("Jane O'Doe"))
+
+
+class BrokenHistoryChannel(FakeChannel):
+    async def history(self, *, limit: int | None):
+        async for message in super().history(limit=limit):
+            yield message
+        raise OSError("connection lost")
+
+
+async def test_the_form_opens_when_the_log_channel_cannot_be_read(cog, form_channel, caplog):
+    broken = BrokenHistoryChannel("registration-log", [registered_entry("Jane Doe", "ABC01")])
+    cog.bot.channels[-1] = broken
+
+    await cog.on_ready()
+
+    assert cog.restored
+    assert cog.registration_logger.is_registered(ticket("Jane Doe"))
+    assert len(form_channel.sent) == 1
+    assert "only 1 registrations are known" in caplog.text
+    assert "Restored" not in caplog.text
+
+
+async def test_cog_load_registers_the_button(cog):
+    await cog.cog_load()
+    cog.fetch_pretix_updates.cancel()
+
+    (view,) = cog.bot.views
+    assert isinstance(view, RegistrationView)
+
+
+async def test_cog_unload_posts_the_offline_notice_without_a_form(cog, form_channel):
+    cog.fetch_pretix_updates.cancel = lambda: None
+
+    await cog.cog_unload()
+
+    (message,) = form_channel.sent
+    assert "currently offline" in message.content
