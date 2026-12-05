@@ -881,3 +881,21 @@ async def test_the_form_is_shown_before_the_log_channel_is_read(cog, form_channe
 
     blocked.released.set()
     await ready
+
+    # the read that ends after the unload does not put the form back
+    (message,) = form_channel.messages
+    assert "currently offline" in message.content
+
+
+async def test_the_periodic_update_shows_the_form_when_the_restore_fails_unexpectedly(
+    cog, form_channel, log_channel
+):
+    form_channel.fails_to_send = True
+    log_channel.guild = None  # an error that the restore does not handle itself
+    await cog.on_ready()
+    form_channel.fails_to_send = False
+
+    await cog.fetch_pretix_updates()
+
+    assert len(form_channel.sent) == 1
+    assert not cog.form_open
