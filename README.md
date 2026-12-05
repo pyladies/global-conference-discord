@@ -14,7 +14,7 @@ The bot has the following extensions ("Cogs"):
 * Ping: To check if the bot is running, write `$ping` in any channel. The bot will respond with `Pong!`.
 * Guild Statistics: As an organizer, write `$participants` in an organizer-only channel. The bot will respond with a list of roles, and the number of members per role.
 * Registration: On startup, the bot posts a registration form, or updates the one it posted before instead of posting it again. New users must register using their Pretix ticket data. On success, the bot assigns the appropriate roles. Each attempt is written to the registration log channel, which is also where the bot looks up the tickets that are already registered when it starts. The bot needs the Read Message History permission in the registration form and registration log channels: without it in the log channel the form stays closed, and without it in the form channel the form is not posted.
-* Programme Notifications: Before each session, the bot posts a session summary and updates the livestream URLs.
+* Programme Notifications: Before each session, or when it starts if it has a YouTube stream, the bot posts a session summary.
 * Workshops: In the workshops registration channel, participants register for (and unregister from) the workshops listed in [`workshops.toml`](./workshops.toml). The workshops report channel lists the registered participants per workshop; the bot stores the registrations in those messages, so they must not be edited or deleted.
 
 ## Screenshots
@@ -203,7 +203,9 @@ program from the portal.
 What to expect:
 
 * Each session is announced in the main notification channel about five simulated minutes before
-  it starts. The sprints of a slot share one post there.
+  it starts. A session with a YouTube link in the portal is announced when it starts instead, at
+  the time of its slot on the schedule, so that the link is posted when the stream is on. The
+  sprints of a slot share one post there.
 * A room's channel only gets a post if the room's Discord id in the portal belongs to a channel on
   the test server. For a room with no id yet, the log says `No Discord channel id set for room ...`.
   For a room with the id of a channel on the conference server, it says

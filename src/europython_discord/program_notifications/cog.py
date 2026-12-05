@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+from datetime import timedelta
 
 from discord import Client, Embed, HTTPException, StageChannel, TextChannel, Thread, VoiceChannel
 from discord.ext import commands, tasks
@@ -8,13 +9,16 @@ from discord.ext import commands, tasks
 from europython_discord.program_notifications import session_to_embed
 from europython_discord.program_notifications.config import ProgramNotificationsConfig
 from europython_discord.program_notifications.models import Room, Session
-#from europython_discord.program_notifications.livestream_connector import LivestreamConnector
+
+# from europython_discord.program_notifications.livestream_connector import LivestreamConnector
 from europython_discord.program_notifications.program_connector import (
     _SPRINT_KIND_CODE,
+    NOTICE,
     ProgramConnector,
 )
 
 _logger = logging.getLogger(__name__)
+
 
 def _posting_problem(channel: TextChannel) -> str | None:
     """Return why the bot cannot post its announcements in this channel, if it cannot."""
@@ -47,6 +51,18 @@ def _safe_posting_problem(channel: TextChannel) -> str | None:
         return None
 
 
+def _when(session: Session) -> str:
+    """Return when a session starts as its announcement says it.
+
+    A session with a YouTube stream is announced when it starts, any other ``NOTICE``
+    ahead: see ``ProgramConnector.get_upcoming_sessions``.
+    """
+    if session.livestream_url:
+        return "now"
+    minutes = NOTICE // timedelta(minutes=1)
+    return f"in {minutes} minute" if minutes == 1 else f"in {minutes} minutes"
+
+
 def _clean_name(configured: str) -> str:
     """Return a channel name from the config without surrounding spaces or a leading #."""
     return configured.strip().lstrip("#")
@@ -76,7 +92,7 @@ class ProgramNotificationsCog(commands.Cog):
             fast_mode=self.config.fast_mode,
         )
 
-        #self.livestream_connector = LivestreamConnector(self.config.livestream_url_file)
+        # self.livestream_connector = LivestreamConnector(self.config.livestream_url_file)
 
         self.notified_sessions = set()
         # the room ids last logged, to log them again only when the portal changes them
@@ -110,7 +126,7 @@ class ProgramNotificationsCog(commands.Cog):
         )
         self.fetch_schedule.change_interval(minutes=self.refresh_minutes)
         self.fetch_schedule.start()
-        #self.fetch_livestreams.start()
+        # self.fetch_livestreams.start()
         self.notify_sessions.change_interval(
             seconds=2 if self.config.fast_mode and self.config.simulated_start_time else 60
         )
@@ -166,8 +182,8 @@ class ProgramNotificationsCog(commands.Cog):
             else:
                 _logger.info(f"Room {room.name!r} posts in #{channel.name}")
 
-    #@tasks.loop(minutes=5)
-    #async def fetch_livestreams(self) -> None:
+    # @tasks.loop(minutes=5)
+    # async def fetch_livestreams(self) -> None:
     #    _logger.info("Starting the periodic livestream update...")
     #    await self.livestream_connector.fetch_livestreams()
     #    _logger.info("Finished the periodic livestream update.")
@@ -185,56 +201,58 @@ class ProgramNotificationsCog(commands.Cog):
                 sessions_to_notify.append(session)
                 continue
             # already notified, but a sprint published since then still gets its own post
-            late_sprints += [s for s in session.sprints if s.key not in self.notified_sessions]
+            late_sprints += [
+                (sprint, _when(session))
+                for sprint in session.sprints
+                if sprint.key not in self.notified_sessions
+            ]
 
-        for sprint in late_sprints:
+        for sprint, when in late_sprints:
             self.notified_sessions.add(sprint.key)
-            await self._send_sprint(sprint)
+            await self._send_sprint(sprint, when)
 
-        if not sessions_to_notify:
+        # the sessions that start now and those that start later, each under
+        # their own heading
+        sessions_by_when: dict[str, list[Session]] = {}
+        for session in sessions_to_notify:
+            sessions_by_when.setdefault(_when(session), []).append(session)
+
+        for when, sessions in sessions_by_when.items():
+            keys = {session.key for session in sessions}
+            if not keys <= self._headed_sessions:
+                await self._send_to_main_channel(content=f"# Sessions starting {when}:")
+                self._headed_sessions |= keys
+
+            for session in sessions:
+                await self._notify_session(session, when)
+
+    async def _notify_session(self, session: Session, when: str) -> None:
+        """Announce a session in the main channel and in the channels of its room or type."""
+        # a session without a room, such as a keynote, is in every room
+        rooms = [session.room] if session.room else self.program_connector.get_rooms()
+        room_label = session.room.name if session.room else "all rooms"
+
+        embed = session_to_embed.create_session_embed(session, self._session_url(session))
+
+        await self._send_to_main_channel(embed=embed)
+        # from here on a failure must not post the session again
+        self.notified_sessions.add(session.key)
+        self.notified_sessions.update(sprint.key for sprint in session.sprints)
+
+        # each sprint of a combined sprint session goes to its own channel, and the
+        # combined post stays out of a channel that has a sprint's own post
+        sprint_channels = [await self._send_sprint(sprint, when) for sprint in session.sprints]
+
+        # a session of a type with a channel of its own is announced there, and in
+        # its room's channel only when that fails
+        if await self._send_to_kind_channel(session, embed, sprint_channels, when):
             return
 
-        keys = {session.key for session in sessions_to_notify}
-        if not keys <= self._headed_sessions:
-            await self._send_to_main_channel(content="# Sessions starting in 5 minutes:")
-            self._headed_sessions |= keys
-
-        for session in sessions_to_notify:
-            # a session without a room, such as a keynote, is in every room
-            rooms = [session.room] if session.room else self.program_connector.get_rooms()
-            room_label = session.room.name if session.room else "all rooms"
-
-            # update room's livestream URL
-            #livestream_url = await self.livestream_connector.get_livestream_url(
-            #    room_name, session.start.date()
-            #)
-            #embed = session_to_embed.create_session_embed(session, livestream_url)
-            embed = session_to_embed.create_session_embed(session, self._session_url(session))
-
-            await self._send_to_main_channel(embed=embed)
-            # from here on a failure must not post the session again
-            self.notified_sessions.add(session.key)
-            self.notified_sessions.update(sprint.key for sprint in session.sprints)
-
-            # each sprint of a combined sprint session goes to its own channel, and the
-            # combined post stays out of a channel that has a sprint's own post
-            sprint_channels = [await self._send_sprint(sprint) for sprint in session.sprints]
-
-            # a session of a type with a channel of its own is announced there, and in
-            # its room's channel only when that fails
-            if await self._send_to_kind_channel(session, embed, sprint_channels):
+        for room in rooms:
+            room_channel = self._get_room_channel(room)
+            if room_channel is None or room_channel in sprint_channels:
                 continue
-
-            for room in rooms:
-                room_channel = self._get_room_channel(room)
-                if room_channel is None or room_channel in sprint_channels:
-                    continue
-                #await room_channel.edit(
-                #    topic=f"Livestream: [YouTube]({livestream_url})" if livestream_url else ""
-                #)
-                await self._send(
-                    room_channel, room, f"# Starting in 5 minutes @ {room_label}", embed
-                )
+            await self._send(room_channel, room, f"# Starting {when} @ {room_label}", embed)
 
     def _log_main_channel(self) -> None:
         """Log the main notification channel, and warn if the bot cannot post in it."""
@@ -332,7 +350,11 @@ class ProgramNotificationsCog(commands.Cog):
             _logger.warning(f"Could not post in the main notification channel #{name}: {e}")
 
     async def _send_to_kind_channel(
-        self, session: Session, embed: Embed, sprint_channels: list[TextChannel | None]
+        self,
+        session: Session,
+        embed: Embed,
+        sprint_channels: list[TextChannel | None],
+        when: str,
     ) -> bool:
         """Post a session in the channel of its type and return whether it is announced there.
 
@@ -363,7 +385,7 @@ class ProgramNotificationsCog(commands.Cog):
             _logger.warning(f"Channel {where}: {problem}, {fallback}")
             return False
         try:
-            await channel.send(content=f"# {session.kind.name} starting in 5 minutes:", embed=embed)
+            await channel.send(content=f"# {session.kind.name} starting {when}:", embed=embed)
         except HTTPException as e:
             _logger.warning(f"Could not post in {where}, {fallback}: {e}")
             return False
@@ -373,16 +395,17 @@ class ProgramNotificationsCog(commands.Cog):
             return False
         return True
 
-    async def _send_sprint(self, sprint: Session) -> TextChannel | None:
-        """Post a sprint in its own room's channel and return that channel."""
+    async def _send_sprint(self, sprint: Session, when: str) -> TextChannel | None:
+        """Post a sprint in its own room's channel and return that channel.
+
+        ``when`` is that of the sprint's slot, so that all its sprints say the same.
+        """
         if sprint.room is None:
             return None
         channel = self._get_room_channel(sprint.room)
         if channel is not None:
             embed = session_to_embed.create_session_embed(sprint, self._session_url(sprint))
-            await self._send(
-                channel, sprint.room, f"# Starting in 5 minutes @ {sprint.room.name}", embed
-            )
+            await self._send(channel, sprint.room, f"# Starting {when} @ {sprint.room.name}", embed)
         return channel
 
     async def _send(self, channel: TextChannel, room: Room, content: str, embed: Embed) -> None:

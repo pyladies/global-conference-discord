@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import json
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
 from discord import ClientException, Forbidden, Thread, VoiceChannel
 
+from europython_discord.program_notifications import cog as cog_module
 from europython_discord.program_notifications.cog import ProgramNotificationsCog, _is_text_channel
 from europython_discord.program_notifications.config import ProgramNotificationsConfig
 from europython_discord.program_notifications.models import Room
@@ -130,16 +132,57 @@ async def test_session_in_a_room(cog, channels, monkeypatch):
     assert channels[ACTIVITIES_ID].sent == []
 
 
+@pytest.mark.parametrize(("minutes", "wording"), [(10, "in 10 minutes"), (1, "in 1 minute")])
+def test_wording_follows_the_length_of_the_notice(cog, monkeypatch, minutes, wording):
+    [talk] = upcoming(cog, monkeypatch, "testing-in-python")
+    monkeypatch.setattr(cog_module, "NOTICE", timedelta(minutes=minutes))
+
+    assert cog_module._when(talk) == wording
+
+
 async def test_session_in_all_rooms(cog, channels, monkeypatch):
     upcoming(cog, monkeypatch, "opening-keynote")
 
     await cog.notify_sessions.coro(cog)
 
+    # the keynote has a YouTube stream, so it is announced when it starts
     assert len(channels[1].sent) == 2
+    assert channels[1].sent[0] == ("# Sessions starting now:", None)
     for channel_id in (MAIN_ID, ACTIVITIES_ID):
         assert [content for content, _ in channels[channel_id].sent] == [
-            "# Starting in 5 minutes @ all rooms"
+            "# Starting now @ all rooms"
         ]
+
+
+async def test_sessions_with_and_without_a_stream_have_their_own_headings(
+    cog, channels, monkeypatch
+):
+    upcoming(cog, monkeypatch, "opening-keynote", "testing-in-python")
+
+    await cog.notify_sessions.coro(cog)
+
+    assert [content or embed.title for content, embed in channels[1].sent] == [
+        "# Sessions starting now:",
+        "Opening Keynote",
+        "# Sessions starting in 5 minutes:",
+        "Testing in Python",
+    ]
+    assert [content for content, _ in channels[MAIN_ID].sent] == [
+        "# Starting now @ all rooms",
+        "# Starting in 5 minutes @ Main Stream",
+    ]
+
+
+async def test_sprints_with_a_stream_are_announced_as_starting_now(cog, channels, monkeypatch):
+    await load_sprints(cog, channels)
+    [session] = upcoming(cog, monkeypatch, "sprint-sessions")
+    session.youtube_url = "https://www.youtube.com/watch?v=sprints"
+
+    await cog.notify_sessions.coro(cog)
+
+    assert channels[1].sent[0] == ("# Sessions starting now:", None)
+    assert channels[SPRINT_1_ID].sent[0][0] == "# Starting now @ Sprints 1"
+    assert channels[SPRINT_2_ID].sent[0][0] == "# Starting now @ Sprints 2"
 
 
 SPRINT_1_ID = 11
@@ -250,6 +293,25 @@ async def test_sprint_sessions_entry_added_after_a_sprint_was_posted(cog, channe
     assert len(channels[1].sent) == 2
     assert len(channels[SPRINT_1_ID].sent) == 1
     assert [embed.title for _, embed in channels[SPRINT_2_ID].sent] == ["Toolkit Sprint"]
+
+
+async def test_sprint_added_after_a_slot_with_a_stream_was_posted_starts_now(
+    cog, channels, monkeypatch
+):
+    channels[SPRINT_1_ID] = FakeChannel("sprint-django")
+    connector = cog.program_connector
+    lone = _sprint("django-sprint", "SPRINT", "Sprints 1", str(SPRINT_1_ID))
+    connector.sessions_by_day = await connector.parse_schedule({"sessions": [lone]})
+    upcoming(cog, monkeypatch, "django-sprint")
+    await cog.notify_sessions.coro(cog)
+
+    # a second sprint appears in the slot, which has a stream by now
+    await load_sprints(cog, channels)
+    [session] = upcoming(cog, monkeypatch, "sprint-sessions")
+    session.youtube_url = "https://www.youtube.com/watch?v=sprints"
+    await cog.notify_sessions.coro(cog)
+
+    assert [content for content, _ in channels[SPRINT_2_ID].sent] == ["# Starting now @ Sprints 2"]
 
 
 async def test_sprint_sessions_room_with_a_sprints_channel_posts_there_once(
@@ -642,6 +704,19 @@ async def test_session_of_a_kind_with_its_own_channel(workshops_cog, channels, m
     # the post still links to the workshop's own room
     stream = channels[WORKSHOPS_ID].sent[0][1].fields[1]
     assert (stream.name, stream.value) == ("Stream", f"<#{ACTIVITIES_ID}>")
+
+
+async def test_session_of_a_kind_with_a_stream_is_announced_as_starting_now(
+    workshops_cog, channels, monkeypatch
+):
+    [workshop] = upcoming(workshops_cog, monkeypatch, "intro-to-pandas")
+    workshop.youtube_url = "https://www.youtube.com/watch?v=pandas"
+
+    await workshops_cog.notify_sessions.coro(workshops_cog)
+
+    assert [(content, embed.title) for content, embed in channels[WORKSHOPS_ID].sent] == [
+        ("# Workshop starting now:", "Intro to pandas")
+    ]
 
 
 async def test_kind_channel_not_found_posts_in_the_room(

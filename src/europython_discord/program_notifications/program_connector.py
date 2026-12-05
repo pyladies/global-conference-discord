@@ -16,6 +16,10 @@ _logger = logging.getLogger(__name__)
 _SPRINT_KIND_CODE = "SPRINT"
 _UMBRELLA_KIND_CODE = "OTHER"
 _SPRINTS_TITLE = "Sprint Sessions"
+# how long ahead a session without a YouTube stream is announced, and for how long
+# after its start one with a stream still is. A whole number of minutes, as the posts
+# say it in minutes.
+NOTICE = timedelta(minutes=5)
 
 
 def combine_sprints(sessions: list[Session], warned: set | None = None) -> list[Session]:
@@ -80,8 +84,9 @@ def _combined_session(umbrella: Session | None, sprints: list[Session]) -> Sessi
             "level": levels.pop() if len(levels) == 1 else None,
             "duration_minutes": None,  # the length of the slot, not of one sprint
             "summary_md": "",
-            "youtube_url": base.youtube_url
-            or next((s.youtube_url for s in sprints if s.youtube_url), None),
+            # a blank link on the slot's own entry does not hide a sprint's link
+            "youtube_url": base.livestream_url
+            or next((s.livestream_url for s in sprints if s.livestream_url), None),
             "presenters": list(presenters.values()),
             # a sprint lasts the whole slot, whatever its own duration says
             "sprints": [sprint.model_copy(update={"duration_minutes": None}) for sprint in sprints],
@@ -253,19 +258,30 @@ class ProgramConnector:
         return sessions_on_day
 
     async def get_upcoming_sessions(self) -> list[Session]:
-        # upcoming sessions are those that start in 5 minutes or less
-        # and the start time is after the current time
+        """Return the sessions to announce now.
+
+        A session with a YouTube stream is announced when it starts, by its slot on the
+        schedule, so that the link is posted when the stream is on. Any other session
+        is announced ``NOTICE`` ahead.
+        """
         now = await self._get_now()
 
         if self._simulated_start_time:
             _logger.debug(f"Simulated time now: {now}")
 
-        sessions = await self.get_sessions_by_date(now.date())
-        # in the last minutes of a UTC day, the next sessions are on the next day
-        soon = (now + timedelta(minutes=5)).date()
-        if soon != now.date():
-            sessions = sessions + await self.get_sessions_by_date(soon)
+        # around midnight UTC, the sessions to announce can be on the day before or after
+        days = sorted({(now - NOTICE).date(), now.date(), (now + NOTICE).date()})
+        sessions = [session for day in days for session in await self.get_sessions_by_date(day)]
 
-        return [
-            session for session in sessions if now < session.start <= now + timedelta(minutes=5)
-        ]
+        return [session for session in sessions if _is_due(session, now)]
+
+
+def _is_due(session: Session, now: datetime) -> bool:
+    """Return whether this is the time to announce a session.
+
+    Both windows are ``NOTICE`` long, so that a session is still announced after a
+    schedule update or a lost connection held it up.
+    """
+    if session.livestream_url:
+        return session.start <= now < session.start + NOTICE
+    return now < session.start <= now + NOTICE
