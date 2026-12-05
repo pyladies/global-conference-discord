@@ -51,6 +51,12 @@ simulated_start_time = "2026-12-05T16:30:00+00:00"
 # will only take effect if simulated_start_time is set
 fast_mode = true
 
+# sessions of these types (the portal's session type codes) are announced in this
+# channel, in place of the channel of each session's own room. A sprint is the
+# exception: it always has its own post in its own room's channel.
+[program_notifications.kind_channel_names]
+WORKSHOP = "workshops"
+
 [guild_statistics]
 required_role = "Organizers"
 

@@ -35,8 +35,13 @@ session_url = "https://2026.conference.pyladies.com/session/{slug}/"
 # fast_mode = true
 
 # each room's channel comes from the room's Discord id (the numeric channel ID) in the
-# portal; the channels set up so far are #main-stage for Main Stage, #workshops for
-# Workshop and #sprints-general for the sprints
+# portal
+
+# sessions of these types (the portal's session type codes) are announced in this
+# channel, in place of the channel of each session's own room. A sprint is the
+# exception: it always has its own post in its own room's channel.
+[program_notifications.kind_channel_names]
+WORKSHOP = "workshops"
 
 [guild_statistics]
 required_role = "Organizer"

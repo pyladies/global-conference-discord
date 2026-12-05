@@ -4,9 +4,9 @@ import json
 from pathlib import Path
 
 import pytest
-from discord import ClientException, Forbidden, Thread
+from discord import ClientException, Forbidden, Thread, VoiceChannel
 
-from europython_discord.program_notifications.cog import ProgramNotificationsCog
+from europython_discord.program_notifications.cog import ProgramNotificationsCog, _is_text_channel
 from europython_discord.program_notifications.config import ProgramNotificationsConfig
 from europython_discord.program_notifications.models import Room
 
@@ -26,12 +26,15 @@ class FakeGuild:
     me = object()
 
 
+GUILD = FakeGuild()
+
+
 class FakeChannel:
     def __init__(self, name: str, *missing_permissions: str) -> None:
         self.name = name
         self.sent = []
         self.purged = False
-        self.guild = FakeGuild()
+        self.guild = GUILD
         self.permissions = FakePermissions(*missing_permissions)
 
     def permissions_for(self, member) -> FakePermissions:
@@ -49,6 +52,7 @@ class FakeBot:
     def __init__(self, channels: dict[int, FakeChannel], *, ready: bool = True) -> None:
         self.channels = channels
         self.ready = ready
+        self.guilds = [GUILD]
 
     def is_ready(self) -> bool:
         return self.ready
@@ -607,3 +611,534 @@ def test_get_all_rooms_keeps_rooms_that_share_a_name(cog):
     ids = [room.discord_id for room in cog.program_connector.get_all_rooms()]
     assert "42" in ids
     assert first.room.discord_id in ids
+
+
+WORKSHOPS_ID = 7
+
+
+@pytest.fixture
+def workshops_cog(cog, channels):
+    """Return the cog with a channel of their own for workshops."""
+    cog.config.kind_channel_names = {"WORKSHOP": "workshops"}
+    channels[WORKSHOPS_ID] = FakeChannel("workshops")
+    return cog
+
+
+async def test_session_of_a_kind_with_its_own_channel(workshops_cog, channels, monkeypatch):
+    upcoming(workshops_cog, monkeypatch, "intro-to-pandas", "testing-in-python")
+
+    await workshops_cog.notify_sessions.coro(workshops_cog)
+
+    # both are in the main channel, and the workshop is in #workshops, not in its room's
+    assert [embed.title for _, embed in channels[1].sent[1:]] == [
+        "Testing in Python",
+        "Intro to pandas",
+    ]
+    assert [(content, embed.title) for content, embed in channels[WORKSHOPS_ID].sent] == [
+        ("# Workshop starting in 5 minutes:", "Intro to pandas")
+    ]
+    assert channels[ACTIVITIES_ID].sent == []
+    assert len(channels[MAIN_ID].sent) == 1
+    # the post still links to the workshop's own room
+    stream = channels[WORKSHOPS_ID].sent[0][1].fields[1]
+    assert (stream.name, stream.value) == ("Stream", f"<#{ACTIVITIES_ID}>")
+
+
+async def test_kind_channel_not_found_posts_in_the_room(
+    workshops_cog, channels, monkeypatch, caplog
+):
+    del channels[WORKSHOPS_ID]
+    upcoming(workshops_cog, monkeypatch, "intro-to-pandas")
+
+    await workshops_cog.notify_sessions.coro(workshops_cog)
+
+    assert len(channels[ACTIVITIES_ID].sent) == 1
+    assert "Channel #workshops for WORKSHOP sessions not found" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "failing",
+    [
+        (NoPermissionChannel("workshops"), "Could not post in #workshops for WORKSHOP sessions"),
+        (
+            FakeForum("workshops"),
+            "Channel #workshops for WORKSHOP sessions: it is not a text channel",
+        ),
+    ],
+)
+async def test_kind_channel_failing_posts_in_the_room(
+    workshops_cog, channels, monkeypatch, caplog, failing
+):
+    channel, warning = failing
+    channels[WORKSHOPS_ID] = channel
+    upcoming(workshops_cog, monkeypatch, "intro-to-pandas", "testing-in-python")
+
+    await workshops_cog.notify_sessions.coro(workshops_cog)
+    await workshops_cog.notify_sessions.coro(workshops_cog)
+
+    assert warning in caplog.text
+    # announced once, in its room's channel, and the later session is not held up
+    assert len(channels[ACTIVITIES_ID].sent) == 1
+    assert len(channels[MAIN_ID].sent) == 1
+
+
+async def test_log_channels_names_the_channel_of_a_kind(workshops_cog, caplog):
+    caplog.set_level("INFO")
+    workshops_cog.log_channels()
+
+    assert "WORKSHOP sessions post in #workshops, not in their rooms' channels" in _log_lines(
+        caplog
+    )
+
+
+async def test_log_channels_warns_about_a_missing_channel_of_a_kind(
+    workshops_cog, channels, caplog
+):
+    del channels[WORKSHOPS_ID]
+    workshops_cog.log_channels()
+
+    assert (
+        "Channel #workshops for WORKSHOP sessions not found, they post in their rooms' channels"
+        in _log_lines(caplog)
+    )
+
+
+async def test_log_channels_warns_about_missing_permissions_of_a_kind(
+    workshops_cog, channels, caplog
+):
+    channels[WORKSHOPS_ID] = FakeChannel("workshops", "embed_links")
+    workshops_cog.log_channels()
+
+    assert (
+        "WORKSHOP sessions post in #workshops, but the bot lacks embed_links there"
+        in _log_lines(caplog)
+    )
+
+
+async def test_kind_channel_is_the_text_channel_of_that_name(workshops_cog, channels, monkeypatch):
+    # a category of the same name, listed first, does not take the post
+    text_channel = channels.pop(WORKSHOPS_ID)
+    channels[WORKSHOPS_ID - 1] = FakeForum("workshops")
+    channels[WORKSHOPS_ID] = text_channel
+    upcoming(workshops_cog, monkeypatch, "intro-to-pandas")
+
+    await workshops_cog.notify_sessions.coro(workshops_cog)
+
+    assert len(text_channel.sent) == 1
+    assert channels[ACTIVITIES_ID].sent == []
+
+
+def test_voice_channel_is_not_a_text_channel():
+    voice = VoiceChannel.__new__(VoiceChannel)
+    assert hasattr(voice, "send")
+    assert not _is_text_channel(voice)
+    assert not _is_text_channel(FakeForum("workshops"))
+    assert _is_text_channel(FakeChannel("workshops"))
+
+
+async def test_log_channels_warns_about_a_kind_channel_that_is_no_text_channel(
+    workshops_cog, channels, caplog
+):
+    channels[WORKSHOPS_ID] = FakeForum("workshops")
+    workshops_cog.log_channels()
+
+    assert "WORKSHOP sessions post in #workshops, but it is not a text channel" in _log_lines(
+        caplog
+    )
+
+
+class LostConnectionChannel(FakeChannel):
+    async def send(self, content=None, embed=None) -> None:  # noqa: ARG002 (unused argument)
+        raise ConnectionError("Connection lost")
+
+
+@pytest.mark.parametrize(
+    "failing",
+    [
+        (LostConnectionChannel("workshops"), "Could not post in #workshops for WORKSHOP sessions"),
+        (FakeChannel("workshops", "embed_links"), "the bot lacks embed_links there"),
+    ],
+)
+async def test_kind_channel_that_would_lose_the_post_posts_in_the_room(
+    workshops_cog, channels, monkeypatch, caplog, failing
+):
+    channels[WORKSHOPS_ID], warning = failing
+    upcoming(workshops_cog, monkeypatch, "intro-to-pandas", "testing-in-python")
+
+    await workshops_cog.notify_sessions.coro(workshops_cog)
+    await workshops_cog.notify_sessions.coro(workshops_cog)
+
+    assert warning in caplog.text
+    assert channels[WORKSHOPS_ID].sent == []
+    # announced once, in its room's channel, and the later session is not held up
+    assert len(channels[ACTIVITIES_ID].sent) == 1
+    assert len(channels[MAIN_ID].sent) == 1
+
+
+@pytest.mark.parametrize("configured", ["#workshops", "Workshops", " #WORKSHOPS "])
+async def test_kind_channel_name_with_hash_or_capitals(
+    workshops_cog, channels, monkeypatch, configured
+):
+    workshops_cog.config.kind_channel_names = {"WORKSHOP": configured}
+    upcoming(workshops_cog, monkeypatch, "intro-to-pandas")
+
+    await workshops_cog.notify_sessions.coro(workshops_cog)
+
+    assert len(channels[WORKSHOPS_ID].sent) == 1
+
+
+async def test_log_channels_warns_about_a_type_no_session_has(workshops_cog, caplog):
+    workshops_cog.config.kind_channel_names = {"WORKSHOPS": "workshops"}
+    workshops_cog.log_channels()
+
+    assert "No session in the program has the type WORKSHOPS" in _log_lines(caplog)
+
+
+async def test_sprint_is_not_posted_twice_in_a_channel_of_its_type(cog, channels, monkeypatch):
+    await load_sprints(cog, channels, slot_entry_id="13")
+    channels[13] = FakeChannel("sprints-general")
+    # the channel for all sprints is also the channel of one sprint
+    cog.config.kind_channel_names = {"SPRINT": "sprint-django"}
+    upcoming(cog, monkeypatch, "sprint-sessions")
+
+    await cog.notify_sessions.coro(cog)
+
+    assert [embed.title for _, embed in channels[SPRINT_1_ID].sent] == ["Django Sprint"]
+    # and the combined post is still in the channel of its own room
+    assert [embed.title for _, embed in channels[13].sent] == ["Sprint Sessions"]
+
+
+async def test_sprint_alone_in_its_slot_posts_in_its_own_room(cog, channels, monkeypatch):
+    channels[SPRINT_1_ID] = FakeChannel("sprint-django")
+    channels[13] = FakeChannel("sprints-general")
+    cog.config.kind_channel_names = {"SPRINT": "sprints-general"}
+    connector = cog.program_connector
+    lone = _sprint("django-sprint", "SPRINT", "Sprints 1", str(SPRINT_1_ID))
+    connector.sessions_by_day = await connector.parse_schedule({"sessions": [lone]})
+    upcoming(cog, monkeypatch, "django-sprint")
+
+    await cog.notify_sessions.coro(cog)
+
+    # it is not combined with others, so the room's post is the only one it has
+    assert [embed.title for _, embed in channels[SPRINT_1_ID].sent] == ["Django Sprint"]
+    assert channels[13].sent == []
+
+
+async def test_missing_main_channel_does_not_stop_the_room_channels(
+    cog, channels, monkeypatch, caplog
+):
+    del channels[1]
+    upcoming(cog, monkeypatch, "testing-in-python", "intro-to-pandas")
+
+    await cog.notify_sessions.coro(cog)
+    await cog.notify_sessions.coro(cog)
+
+    assert "Main notification channel #session-notifications not found" in caplog.text
+    assert len(channels[MAIN_ID].sent) == 1
+    assert len(channels[ACTIVITIES_ID].sent) == 1
+
+
+@pytest.mark.parametrize("channel", [NoPermissionChannel("x"), FakeForum("x")])
+async def test_failing_main_channel_does_not_stop_the_room_channels(
+    cog, channels, monkeypatch, caplog, channel
+):
+    channel.name = "session-notifications"
+    channels[1] = channel
+    upcoming(cog, monkeypatch, "testing-in-python", "intro-to-pandas")
+
+    await cog.notify_sessions.coro(cog)
+    await cog.notify_sessions.coro(cog)
+
+    assert "ain notification channel #session-notifications" in caplog.text
+    assert len(channels[MAIN_ID].sent) == 1
+    assert len(channels[ACTIVITIES_ID].sent) == 1
+
+
+async def test_lost_connection_is_announced_when_it_is_back(cog, channels, monkeypatch):
+    working = dict(channels)
+    for channel_id, channel in working.items():
+        channels[channel_id] = LostConnectionChannel(channel.name)
+    upcoming(cog, monkeypatch, "testing-in-python")
+
+    # the task loop runs the notifier again after an error like this one
+    with pytest.raises(ConnectionError):
+        await cog.notify_sessions.coro(cog)
+    channels.update(working)
+    await cog.notify_sessions.coro(cog)
+
+    assert [embed.title for _, embed in channels[1].sent if embed] == ["Testing in Python"]
+    assert len(channels[MAIN_ID].sent) == 1
+
+
+async def test_failing_permission_check_does_not_stop_the_notifier(
+    workshops_cog, channels, monkeypatch, caplog
+):
+    def permissions_for(member):  # noqa: ARG001 (unused argument)
+        raise AttributeError("no member")
+
+    channels[WORKSHOPS_ID].permissions_for = permissions_for
+    upcoming(workshops_cog, monkeypatch, "intro-to-pandas")
+
+    await workshops_cog.notify_sessions.coro(workshops_cog)
+
+    assert "Could not check the bot's permissions in #workshops" in caplog.text
+    assert len(channels[WORKSHOPS_ID].sent) == 1
+
+
+async def test_lost_connection_to_a_room_channel_does_not_stop_the_others(
+    cog, channels, monkeypatch, caplog
+):
+    channels[MAIN_ID] = LostConnectionChannel("main-stream")
+    upcoming(cog, monkeypatch, "testing-in-python", "intro-to-pandas")
+
+    await cog.notify_sessions.coro(cog)
+
+    assert "Could not post in Discord channel" in caplog.text
+    assert len(channels[ACTIVITIES_ID].sent) == 1
+
+
+async def test_purge_includes_the_channels_of_kinds(workshops_cog, channels):
+    await workshops_cog.purge_all_room_channels()
+
+    assert channels[WORKSHOPS_ID].purged
+    assert not channels[1].purged
+
+
+class NoPurgeChannel(FakeChannel):
+    async def purge(self) -> None:
+        response = type("Response", (), {"status": 403, "reason": "Forbidden"})()
+        raise Forbidden(response, "Missing Permissions")
+
+
+@pytest.mark.parametrize("channel", [FakeForum("workshops"), NoPurgeChannel("workshops")])
+async def test_purge_goes_on_past_a_kind_channel_it_cannot_purge(workshops_cog, channels, channel):
+    channels[WORKSHOPS_ID] = channel  # a forum has no purge()
+
+    await workshops_cog.purge_all_room_channels()
+
+    assert channels[MAIN_ID].purged
+    assert channels[ACTIVITIES_ID].purged
+
+
+async def test_main_channel_is_the_text_channel_of_that_name(cog, channels, monkeypatch):
+    # a category of the same name, listed first, does not take the posts
+    text_channel = channels.pop(1)
+    reordered = {0: FakeForum("session-notifications"), 1: text_channel, **channels}
+    channels.clear()
+    channels.update(reordered)
+    upcoming(cog, monkeypatch, "testing-in-python")
+
+    await cog.notify_sessions.coro(cog)
+
+    assert len(text_channel.sent) == 2
+
+
+async def test_type_no_session_has_is_reported_once_the_program_is_loaded(workshops_cog, caplog):
+    workshops_cog.config.kind_channel_names = {"WORKSHOPS": "workshops"}
+    warning = "No session in the program has the type WORKSHOPS"
+    connector = workshops_cog.program_connector
+    loaded, connector.sessions_by_day = connector.sessions_by_day, None
+
+    workshops_cog.log_channels()
+    assert warning not in _log_lines(caplog)
+
+    connector.sessions_by_day = loaded
+    workshops_cog.log_channels()
+    workshops_cog.log_channels()
+    assert _log_lines(caplog).count(warning) == 1
+
+
+async def test_purge_goes_on_past_a_room_channel_it_cannot_purge(workshops_cog, channels, caplog):
+    channels[MAIN_ID] = NoPurgeChannel("main-stream")
+
+    await workshops_cog.purge_all_room_channels()
+
+    assert "Could not purge #main-stream" in caplog.text
+    assert channels[ACTIVITIES_ID].purged
+    assert channels[WORKSHOPS_ID].purged
+
+
+async def test_purge_leaves_kind_channels_alone_on_several_servers(workshops_cog, channels, caplog):
+    workshops_cog.bot.guilds = [object(), object()]
+
+    await workshops_cog.purge_all_room_channels()
+
+    assert "The bot is on several servers" in caplog.text
+    assert not channels[WORKSHOPS_ID].purged
+    assert channels[MAIN_ID].purged
+
+
+async def test_purge_leaves_a_voice_channel_alone(workshops_cog, channels):
+    voice = VoiceChannel.__new__(VoiceChannel)
+    voice.name = "workshops"
+    channels[WORKSHOPS_ID] = voice  # purge() would fail on this bare object
+
+    await workshops_cog.purge_all_room_channels()
+
+    assert channels[MAIN_ID].purged
+
+
+async def test_kind_channel_is_the_one_on_the_server_of_the_room(
+    workshops_cog, channels, monkeypatch
+):
+    # a channel of that name on another server, listed first, does not take the post
+    here = channels.pop(WORKSHOPS_ID)
+    elsewhere = FakeChannel("workshops")
+    elsewhere.guild = FakeGuild()
+    channels[WORKSHOPS_ID - 1] = elsewhere
+    channels[WORKSHOPS_ID] = here
+    upcoming(workshops_cog, monkeypatch, "intro-to-pandas")
+
+    await workshops_cog.notify_sessions.coro(workshops_cog)
+
+    assert elsewhere.sent == []
+    assert len(here.sent) == 1
+
+
+async def test_kind_channel_on_another_server_only_posts_in_the_room(
+    workshops_cog, channels, monkeypatch, caplog
+):
+    channels[WORKSHOPS_ID].guild = FakeGuild()
+    upcoming(workshops_cog, monkeypatch, "intro-to-pandas")
+
+    await workshops_cog.notify_sessions.coro(workshops_cog)
+
+    assert channels[WORKSHOPS_ID].sent == []
+    assert len(channels[ACTIVITIES_ID].sent) == 1
+    assert "Channel #workshops for WORKSHOP sessions not found" in caplog.text
+
+
+async def test_kind_channel_that_is_the_rooms_channel_gets_the_rooms_post(
+    workshops_cog, channels, monkeypatch
+):
+    workshops_cog.config.kind_channel_names = {"WORKSHOP": "activities-open-spaces"}
+    upcoming(workshops_cog, monkeypatch, "intro-to-pandas")
+
+    await workshops_cog.notify_sessions.coro(workshops_cog)
+
+    assert [content for content, _ in channels[ACTIVITIES_ID].sent] == [
+        "# Starting in 5 minutes @ Activities & Open Spaces"
+    ]
+
+
+class FailingOnceChannel(FakeChannel):
+    """A channel that loses the connection on one of its posts, counted from 1."""
+
+    def __init__(self, name: str, failing_post: int) -> None:
+        super().__init__(name)
+        self.failing_post = failing_post
+        self.posts = 0
+
+    async def send(self, content=None, embed=None) -> None:
+        self.posts += 1
+        if self.posts == self.failing_post:
+            raise ConnectionError("Connection lost")
+        await super().send(content=content, embed=embed)
+
+
+async def test_heading_is_not_repeated_after_a_lost_connection(cog, channels, monkeypatch):
+    # the heading and the first session get through, the second session does not
+    channels[1] = FailingOnceChannel("session-notifications", failing_post=3)
+    upcoming(cog, monkeypatch, "testing-in-python", "intro-to-pandas")
+
+    with pytest.raises(ConnectionError):
+        await cog.notify_sessions.coro(cog)
+    await cog.notify_sessions.coro(cog)
+
+    assert [content or embed.title for content, embed in channels[1].sent] == [
+        "# Sessions starting in 5 minutes:",
+        "Testing in Python",
+        "Intro to pandas",
+    ]
+
+
+async def test_heading_is_posted_when_the_first_try_lost_it(cog, channels, monkeypatch):
+    channels[1] = FailingOnceChannel("session-notifications", failing_post=1)
+    upcoming(cog, monkeypatch, "testing-in-python")
+
+    with pytest.raises(ConnectionError):
+        await cog.notify_sessions.coro(cog)
+    await cog.notify_sessions.coro(cog)
+
+    assert [content for content, _ in channels[1].sent] == [
+        "# Sessions starting in 5 minutes:",
+        None,
+    ]
+
+
+@pytest.mark.parametrize(
+    ("channel", "problem"),
+    [
+        (FakeForum("session-notifications"), "it takes no messages"),
+        (FakeChannel("session-notifications", "embed_links"), "the bot lacks embed_links there"),
+    ],
+)
+async def test_log_channels_warns_about_a_main_channel_it_cannot_post_in(
+    cog, channels, caplog, channel, problem
+):
+    channels[1] = channel
+    caplog.set_level("INFO")
+    cog.log_channels()
+
+    lines = _log_lines(caplog)
+    assert f"Main notifications post in #session-notifications, but {problem}" in lines
+    assert "Main notifications post in #session-notifications" not in lines
+
+
+async def test_log_channels_names_the_main_channel_without_the_hash(cog, channels, caplog):
+    cog.config.main_notification_channel_name = "#Session-Notifications"
+    caplog.set_level("INFO")
+    cog.log_channels()
+    del channels[1]
+    await cog._send_to_main_channel(content="x")
+
+    lines = _log_lines(caplog)
+    assert "Main notifications post in #session-notifications" in lines
+    assert "Main notification channel #Session-Notifications not found" in lines
+
+
+async def test_failing_permission_check_does_not_silence_the_channel_report(
+    workshops_cog, channels, caplog
+):
+    def permissions_for(member):  # noqa: ARG001 (unused argument)
+        raise AttributeError("no member")
+
+    channels[WORKSHOPS_ID].permissions_for = permissions_for
+    caplog.set_level("INFO")
+    workshops_cog.log_channels()
+
+    lines = _log_lines(caplog)
+    assert "Could not check the bot's permissions in #workshops" in lines
+    assert "Room 'Main Stream' posts in #main-stream" in lines
+
+
+class FakeVoice(VoiceChannel):
+    """A voice channel: it has a chat, which takes posts and can be cleared."""
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+        self.purged = False
+
+    async def purge(self) -> None:
+        self.purged = True
+
+
+async def test_purge_includes_a_room_in_a_voice_channel(cog, channels):
+    channels[MAIN_ID] = FakeVoice("main-stream")
+
+    await cog.purge_all_room_channels()
+
+    assert channels[MAIN_ID].purged
+
+
+@pytest.mark.parametrize("discord_id", [None, "", "not-an-id", "999999999999"])
+async def test_kind_channel_takes_the_post_of_a_room_without_a_channel(
+    workshops_cog, channels, monkeypatch, discord_id
+):
+    # the room's channel is not there to say which server: the name is looked up on all
+    [workshop] = upcoming(workshops_cog, monkeypatch, "intro-to-pandas")
+    workshop.slot.room.discord_id = discord_id
+
+    await workshops_cog.notify_sessions.coro(workshops_cog)
+
+    assert len(channels[WORKSHOPS_ID].sent) == 1
