@@ -52,6 +52,11 @@ class PretixConnector:
         self.item_names_by_id = cache.item_names_by_id
         self.tickets_by_key.update(cache.tickets_by_key)
 
+    @property
+    def has_data(self) -> bool:
+        """Whether the tickets have been fetched from Pretix since the start."""
+        return self._last_fetch is not None
+
     async def fetch_pretix_data(self) -> None:
         """Fetch order and item data from the Pretix API and cache it."""
         # if called during an ongoing fetch, the caller waits until the fetch is done...
@@ -65,15 +70,19 @@ class PretixConnector:
             await self._fetch_pretix_items()
             await self._fetch_pretix_orders(since=self._last_fetch)
 
-            if self._cache_file is not None:
-                async with aiofiles.open(self._cache_file, "w") as f:
-                    cache = PretixCache(
-                        item_names_by_id=self.item_names_by_id,
-                        tickets_by_key=self.tickets_by_key,
-                    )
-                    await f.write(cache.model_dump_json())
-
+            # the data is there, also if it cannot be written to the cache file
             self._last_fetch = now
+
+            if self._cache_file is not None:
+                cache = PretixCache(
+                    item_names_by_id=self.item_names_by_id,
+                    tickets_by_key=self.tickets_by_key,
+                )
+                try:
+                    async with aiofiles.open(self._cache_file, "w") as f:
+                        await f.write(cache.model_dump_json())
+                except OSError:
+                    _logger.exception("Could not write the pretix cache file %s", self._cache_file)
 
     async def _fetch_pretix_orders(self, since: datetime | None = None) -> None:
         # initially fetch all orders, then only fetch updates
@@ -155,10 +164,9 @@ class PretixConnector:
         _logger.info("Fetched %d results in %.3f s", len(results), time.perf_counter() - start)
         return results
 
-    def get_tickets(self, *, order: str, name: str) -> list[Ticket]:
-        """Get the tickets for a given order ID and name, or None if none was found."""
-        _logger.debug("Lookup for order '%s' and name '%s'", order, name)
-
+    @staticmethod
+    def candidate_keys(*, order: str, name: str) -> list[str]:
+        """Get the ticket keys that an order ID and a name, as typed in the form, can stand for."""
         # convert ticket ID to order ID ('#ABC01-1' -> 'ABC01')
         order = order.lstrip("#")
         order = order.split("-")[0]
@@ -168,11 +176,16 @@ class PretixConnector:
         # prevent abuse by limiting the number of possible permutations to test
         max_name_components = 5
         name_parts = name.split(maxsplit=max_name_components - 1)
-        for permutation in itertools.permutations(name_parts):
-            possible_name = " ".join(permutation)
+        return [
+            generate_ticket_key(order=order, name=" ".join(permutation))
+            for permutation in itertools.permutations(name_parts)
+        ]
 
-            key = generate_ticket_key(order=order, name=possible_name)
+    def get_tickets(self, *, order: str, name: str) -> list[Ticket]:
+        """Get the tickets for a given order ID and name, or None if none was found."""
+        _logger.debug("Lookup for order '%s' and name '%s'", order, name)
 
+        for key in self.candidate_keys(order=order, name=name):
             if key in self.tickets_by_key:
                 return list(self.tickets_by_key[key])
 
