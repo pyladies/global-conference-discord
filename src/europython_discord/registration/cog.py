@@ -183,7 +183,11 @@ class RegistrationForm(discord.ui.Modal, title="PyLadiesCon 2026 Registration"):
                 order,
                 name,
             )
-        await self.log_registration_to_user(interaction, name=nickname)
+        try:
+            await self.log_registration_to_user(interaction, name=nickname)
+        except Exception:
+            # the user is registered: "Something went wrong" would be the wrong answer
+            _logger.exception("Could not tell %s that the registration is done", interaction.user)
         _logger.info(f"Registration successful: {order=}, {name=}")
 
     async def on_error(self, interaction: Interaction, error: Exception) -> None:
@@ -305,24 +309,28 @@ class RegistrationCog(commands.Cog):
 
     @commands.Cog.listener()
     async def on_ready(self) -> None:
-        """Restore the registered tickets and post the form, also after reconnecting.
+        """Post the form and get what its button needs to open it, also after reconnecting.
 
-        One call at a time, so that a second one finds the form of the first instead of
-        posting another.
+        The form comes first, in place of the offline notice: its button asks to try again
+        in a minute until the registered tickets are read back and the tickets are fetched
+        from Pretix, which can take a while.
         """
+        # one at a time, so that a second on_ready finds the form of the first instead of
+        # posting another, and the unload only waits for the form to be posted
         async with self._ready_lock:
-            await self._on_ready()
-
-    async def _on_ready(self) -> None:
-        if self._unloaded:
-            return
-        await self._restore_registered_tickets()
+            if self._unloaded:
+                return
+            await self._post_form()
+        try:
+            await self._restore_registered_tickets()
+        except Exception:
+            _logger.exception(
+                "Could not restore the registered tickets, the periodic update tries again"
+            )
         try:
             await self.pretix_connector.fetch_pretix_data()
         except Exception:
-            # the form is posted all the same, its button opens it once the data is there
             _logger.exception("Could not fetch the pretix data, the periodic update tries again")
-        await self._post_form()
 
     async def _post_form(self) -> None:
         """Show the form in the form channel; if that fails the periodic update tries again."""
@@ -397,8 +405,9 @@ class RegistrationCog(commands.Cog):
                     if match is None:
                         continue
                     # also the entries of the bot before its token moved to another
-                    # application: of any bot, a person can write in the channel as well
-                    if not message.author.bot:
+                    # application: of any bot account. Not those of a person or a webhook,
+                    # which anyone who can post in the channel could have written.
+                    if not message.author.bot or message.webhook_id is not None:
                         continue
                     try:
                         name = ast.literal_eval(match["name"])
@@ -514,15 +523,21 @@ class RegistrationCog(commands.Cog):
             _logger.exception("Periodic pretix update failed")
         if not self.bot.is_ready():
             return
+        # an error that gets out of here would end the periodic update for good
         try:
-            if not self._restore_complete:
-                # the registration log channel could not be read when the bot got ready
-                await self._restore_registered_tickets()
             if not self._form_shown:
-                # neither could the form be shown; not while an on_ready is doing that
+                # the form could not be shown when the bot got ready; not while an on_ready
+                # is doing that
                 async with self._ready_lock:
                     if not self._form_shown and not self._unloaded:
                         await self._post_form()
         except Exception:
-            # an error that gets out of here would end the periodic update for good
-            _logger.exception("Could not open the registration form, the next update tries again")
+            _logger.exception("Could not show the registration form, the next update tries again")
+        try:
+            if not self._restore_complete:
+                # neither could the registration log channel be read
+                await self._restore_registered_tickets()
+        except Exception:
+            _logger.exception(
+                "Could not restore the registered tickets, the next update tries again"
+            )

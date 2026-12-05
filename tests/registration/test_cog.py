@@ -31,6 +31,7 @@ class FakeMessage:
         self.view = None
         self.edits = 0
         self.jump_url = "https://discord.example/message"
+        self.webhook_id: int | None = None
         self.channel: FakeChannel | None = None
 
     async def delete(self) -> None:
@@ -704,19 +705,6 @@ async def test_the_log_channel_is_not_read_twice_at_the_same_time(cog):
     assert log.reads == 1
 
 
-async def test_a_ticket_is_registered_even_if_the_answer_to_the_user_fails(cog):
-    form, interaction = submission(cog, FakeMember())
-
-    async def fail(*_args: object, **_kwargs: object) -> None:
-        raise OSError("interaction expired")
-
-    interaction.response.send = fail
-    with pytest.raises(OSError, match="interaction expired"):
-        await form.on_submit(interaction)
-
-    assert cog.registration_logger.is_registered(ticket("Jane Doe"))
-
-
 async def test_on_ready_reports_the_form_of_another_bot(cog, form_channel, caplog):
     old = form_channel.add(FakeMessage(OTHER_BOT, f"{WELCOME_MESSAGE_TITLE}\nthe form"))
     old.jump_url = "https://discord.example/old-form"
@@ -827,3 +815,69 @@ async def test_the_periodic_update_goes_on_after_an_unexpected_error(cog, log_ch
     await cog.fetch_pretix_updates()
 
     assert cog.form_open
+
+
+async def test_entries_written_by_a_webhook_are_not_restored(cog, log_channel):
+    entry = log_channel.add(registered_entry("Jane Doe", "ABC01", author=OTHER_BOT))
+    entry.webhook_id = 7  # the author of a webhook's message counts as a bot
+
+    await cog.on_ready()
+
+    assert not cog.registration_logger.is_registered(ticket("Jane Doe"))
+
+
+async def test_a_registration_is_done_even_if_the_user_cannot_be_told(cog, log_channel, caplog):
+    form, interaction = submission(cog, FakeMember())
+
+    async def fail(*_args: object, **_kwargs: object) -> None:
+        raise OSError("interaction expired")
+
+    interaction.response.send = fail
+
+    await form.on_submit(interaction)  # no error: "Something went wrong" would be wrong
+
+    assert cog.registration_logger.is_registered(ticket("Jane Doe"))
+    assert "REGISTERED" in log_channel.sent[0].content
+    assert "Could not tell" in caplog.text
+
+
+async def test_the_form_is_shown_when_the_restore_fails_unexpectedly(
+    cog, form_channel, log_channel, caplog
+):
+    log_channel.guild = None  # an error that the restore does not handle itself
+
+    await cog.on_ready()
+
+    assert len(form_channel.sent) == 1
+    assert not cog.form_open
+    assert "Could not restore the registered tickets" in caplog.text
+
+
+class BlockedChannel(FakeChannel):
+    """A channel whose history does not end before it is released."""
+
+    def __init__(self, name: str) -> None:
+        super().__init__(name)
+        self.released = asyncio.Event()
+
+    async def history(self, *, limit: int | None):
+        await self.released.wait()
+        async for message in super().history(limit=limit):
+            yield message
+
+
+async def test_the_form_is_shown_before_the_log_channel_is_read(cog, form_channel):
+    blocked = BlockedChannel("registration-log")
+    cog.bot.channels[-1] = blocked
+    ready = asyncio.create_task(cog.on_ready())
+    await asyncio.sleep(0)
+
+    # the read is still under way: the form is there, closed, and an unload does not wait
+    assert len(form_channel.sent) == 1
+    assert not cog.form_open
+    cog.fetch_pretix_updates.cancel = lambda: None
+    await asyncio.wait_for(cog.cog_unload(), timeout=1)
+    assert "currently offline" in form_channel.messages[0].content
+
+    blocked.released.set()
+    await ready
