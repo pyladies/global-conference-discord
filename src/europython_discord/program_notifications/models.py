@@ -83,6 +83,11 @@ class Session(BaseModel):
         return self.slot.room
 
     @property
+    def livestream_url(self) -> str | None:
+        """The session's YouTube stream, or None when the portal has none for it."""
+        return (self.youtube_url or "").strip() or None
+
+    @property
     def duration(self) -> int:
         """Duration in minutes, from the slot when the session has none of its own."""
         if self.duration_minutes is not None:

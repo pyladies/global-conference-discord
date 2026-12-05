@@ -43,10 +43,11 @@ def create_session_embed(session: Session, website_url: str | None) -> Embed:
     embed.add_field(name="Type", value=session.kind.name, inline=True)
     embed.add_field(name="Duration", value=_format_duration(session.duration), inline=True)
     embed.add_field(name="Level", value=_format_level(session.level), inline=True)
-    youtube_url = (session.youtube_url or "").strip()
-    if youtube_url:
+    if session.livestream_url:
         # last, so that the other fields keep their places when there is no livestream
-        embed.add_field(name="Livestream", value=_format_live_stream(youtube_url), inline=True)
+        embed.add_field(
+            name="Livestream", value=_format_live_stream(session.livestream_url), inline=True
+        )
 
     author = _create_author_from_presenters(session.presenters)
     if author:

@@ -1,6 +1,6 @@
 import asyncio
 import json
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from http import HTTPStatus
 from pathlib import Path
 
@@ -348,11 +348,22 @@ async def test_get_upcoming_sessions(program_connector, mock_schedule_url):
     program_connector._real_start_time = datetime.now(tz=UTC)
     program_connector._time_multiplier = 1
 
-    # Test with a simulated time in 5 minutes range before a session in all rooms
+    # Test with a simulated time in 5 minutes range before a session with a YouTube
+    # stream, which is announced when it starts
     program_connector._simulated_start_time = datetime(2026, 11, 7, 13, 57, 0, tzinfo=UTC)
+    upcoming_sessions = await program_connector.get_upcoming_sessions()
+    assert len(upcoming_sessions) == 0
+
+    # Test with a simulated time at the start of that session, which is in all rooms
+    program_connector._simulated_start_time = datetime(2026, 11, 7, 14, 0, 0, tzinfo=UTC)
     upcoming_sessions = await program_connector.get_upcoming_sessions()
     assert [session.title for session in upcoming_sessions] == ["Opening Keynote"]
     assert upcoming_sessions[0].room is None
+
+    # Test with a simulated time 5 minutes into that session
+    program_connector._simulated_start_time = datetime(2026, 11, 7, 14, 5, 0, tzinfo=UTC)
+    upcoming_sessions = await program_connector.get_upcoming_sessions()
+    assert len(upcoming_sessions) == 0
 
     # Test with a simulated time in 5 minutes range where there are 2 upcoming sessions
     program_connector._simulated_start_time = datetime(2026, 11, 7, 14, 41, 0, tzinfo=UTC)
@@ -468,6 +479,62 @@ async def test_get_upcoming_sessions_across_midnight(program_connector, mock_sch
 
     upcoming_sessions = await program_connector.get_upcoming_sessions()
     assert [session.title for session in upcoming_sessions] == ["Midnight Talk"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("youtube_url", "minute", "expected"),
+    [
+        # with a stream: when it starts, not ahead, and not once the window is over
+        ("https://www.youtube.com/watch?v=x", -1, []),
+        ("https://www.youtube.com/watch?v=x", 0, ["Testing in Python"]),
+        ("https://www.youtube.com/watch?v=x", 4, ["Testing in Python"]),
+        ("https://www.youtube.com/watch?v=x", 5, []),
+        # without one: 5 minutes ahead, and not once it has started
+        (None, -6, []),
+        (None, -5, ["Testing in Python"]),
+        (None, -1, ["Testing in Python"]),
+        (None, 0, []),
+        # a blank link is no stream
+        (" ", -1, ["Testing in Python"]),
+        (" ", 0, []),
+    ],
+)
+async def test_get_upcoming_sessions_with_and_without_a_stream(
+    program_connector, mock_schedule, youtube_url, minute, expected
+):
+    talk = {**mock_schedule["sessions"][2], "youtube_url": youtube_url}
+    program_connector.sessions_by_day = await program_connector.parse_schedule({"sessions": [talk]})
+
+    start = datetime(2026, 11, 7, 14, 45, 0, tzinfo=UTC)
+    program_connector._simulated_start_time = start + timedelta(minutes=minute)
+    program_connector._real_start_time = datetime.now(tz=UTC)
+    # the clock stands still, so that the edges of the windows are exact
+    program_connector._time_multiplier = 0
+
+    upcoming_sessions = await program_connector.get_upcoming_sessions()
+    assert [session.title for session in upcoming_sessions] == expected
+
+
+@pytest.mark.asyncio
+async def test_get_upcoming_sessions_with_a_stream_after_midnight(program_connector, mock_schedule):
+    late = {
+        **mock_schedule["sessions"][2],
+        "youtube_url": "https://www.youtube.com/watch?v=x",
+        "slot": {
+            "start": "2026-11-07T23:58:00Z",
+            "end": "2026-11-08T00:28:00Z",
+            "room": mock_schedule["sessions"][2]["slot"]["room"],
+        },
+    }
+    program_connector.sessions_by_day = await program_connector.parse_schedule({"sessions": [late]})
+
+    program_connector._simulated_start_time = datetime(2026, 11, 8, 0, 1, 0, tzinfo=UTC)
+    program_connector._real_start_time = datetime.now(tz=UTC)
+    program_connector._time_multiplier = 1
+
+    upcoming_sessions = await program_connector.get_upcoming_sessions()
+    assert [session.title for session in upcoming_sessions] == ["Testing in Python"]
 
 
 @pytest.mark.asyncio
