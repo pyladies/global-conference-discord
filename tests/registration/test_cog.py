@@ -4,6 +4,7 @@ import asyncio
 import logging
 from types import SimpleNamespace
 
+import discord
 import pytest
 
 from europython_discord.registration import cog as cog_module
@@ -463,18 +464,20 @@ async def test_cog_unload_without_the_form_channel(cog, form_channel, caplog):
 
 async def test_on_ready_finds_the_form_of_another_year(cog, form_channel):
     old = form_channel.add(FakeMessage(BOT_USER, "## Welcome to PyLadiesCon 2025 on Discord!"))
+    form_channel.add(FakeMessage(OTHER_USER, "hello"))
 
     await cog.on_ready()
 
-    assert form_channel.messages == [old]
+    assert form_channel.messages[0] is old
+    assert not form_channel.sent
     assert old.content.startswith(WELCOME_MESSAGE_TITLE)
     assert isinstance(old.view, RegistrationView)
 
 
 async def test_on_ready_deletes_the_older_forms(cog, form_channel):
-    older = form_channel.add(FakeMessage(BOT_USER, "an older form"))
+    older = form_channel.add(FakeMessage(BOT_USER, f"{WELCOME_MESSAGE_TITLE}\nan older form"))
     theirs = form_channel.add(FakeMessage(OTHER_USER, "hello"))
-    newest = form_channel.add(FakeMessage(BOT_USER, "the newest form"))
+    newest = form_channel.add(FakeMessage(BOT_USER, f"{WELCOME_MESSAGE_TITLE}\nthe newest form"))
 
     await cog.on_ready()
 
@@ -569,4 +572,66 @@ async def test_a_failed_registration_can_be_tried_again(cog):
     await form.on_submit(interaction)
 
     assert member.added_roles
+    assert cog.registration_logger.is_registered(ticket("Jane Doe"))
+
+
+async def test_on_ready_leaves_the_answer_to_a_command_alone(cog, form_channel):
+    form = form_channel.add(FakeMessage(BOT_USER, f"{WELCOME_MESSAGE_TITLE}\nthe form"))
+    pong = form_channel.add(FakeMessage(BOT_USER, "Pong!"))
+
+    await cog.on_ready()
+
+    assert form_channel.messages == [form, pong]
+    assert pong.content == "Pong!"
+    assert "Follow these steps" in form.content
+
+
+class UndeletableMessage(FakeMessage):
+    async def delete(self) -> None:
+        raise discord.HTTPException(SimpleNamespace(status=403, reason="Forbidden"), "no")
+
+
+async def test_on_ready_goes_on_past_a_form_it_cannot_delete(cog, form_channel, caplog):
+    oldest = form_channel.add(FakeMessage(BOT_USER, f"{WELCOME_MESSAGE_TITLE}\noldest"))
+    stuck = form_channel.add(UndeletableMessage(BOT_USER, f"{WELCOME_MESSAGE_TITLE}\nstuck"))
+    newest = form_channel.add(FakeMessage(BOT_USER, f"{WELCOME_MESSAGE_TITLE}\nnewest"))
+
+    await cog.on_ready()
+
+    assert form_channel.messages == [stuck, newest]
+    assert oldest not in form_channel.messages
+    assert "Follow these steps" in newest.content
+    assert "Could not delete the older form" in caplog.text
+
+
+class CountingSlowChannel(SlowChannel):
+    def __init__(self, name: str) -> None:
+        super().__init__(name)
+        self.reads = 0
+
+    async def history(self, *, limit: int | None):
+        self.reads += 1
+        async for message in super().history(limit=limit):
+            yield message
+
+
+async def test_the_log_channel_is_not_read_twice_at_the_same_time(cog):
+    log = CountingSlowChannel("registration-log")
+    cog.bot.channels[-1] = log
+
+    await asyncio.gather(cog.on_ready(), cog.fetch_pretix_updates())
+
+    assert log.reads == 1
+
+
+async def test_a_ticket_is_registered_even_if_the_answer_to_the_user_fails(cog):
+    form, interaction = submission(cog, FakeMember())
+
+    async def fail(*_args: object, **_kwargs: object) -> None:
+        raise OSError("interaction expired")
+
+    interaction.response.send_message = fail
+    with pytest.raises(OSError, match="interaction expired"):
+        await form.on_submit(interaction)
+
     assert cog.registration_logger.is_registered(ticket("Jane Doe"))

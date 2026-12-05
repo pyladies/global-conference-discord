@@ -460,3 +460,24 @@ async def test_cancelled_orders_are_removed(aiohttp_client, unused_tcp_port_fact
     await pretix_connector.fetch_pretix_data()
 
     assert pretix_connector.tickets_by_key == {}
+
+
+async def test_has_data_after_a_fetch(pretix_mock):
+    pretix_connector = PretixConnector(url=pretix_mock.base_url, token=PRETIX_API_TOKEN)
+    assert not pretix_connector.has_data
+
+    await pretix_connector.fetch_pretix_data()
+
+    assert pretix_connector.has_data
+
+
+async def test_has_no_data_after_a_failed_fetch(unused_tcp_port_factory):
+    # nothing listens on this port
+    pretix_connector = PretixConnector(
+        url=f"http://localhost:{unused_tcp_port_factory()}", token=PRETIX_API_TOKEN
+    )
+
+    with pytest.raises(aiohttp.ClientError):
+        await pretix_connector.fetch_pretix_data()
+
+    assert not pretix_connector.has_data

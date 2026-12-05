@@ -22,7 +22,10 @@ _logger = logging.getLogger(__name__)
 
 # Discord's colon-syntax `:point_left:` does not work in button labels, so we use `\N{...}` here
 REGISTRATION_BUTTON_LABEL = "Register here \N{WHITE LEFT POINTING BACKHAND INDEX}"
-WELCOME_MESSAGE_TITLE = "## Welcome to PyLadiesCon 2026 on Discord! :tada::snake:"
+# How the form, and the notice that replaces it, start in any year: the bot finds its own
+# message in the form channel by this
+WELCOME_MESSAGE_START = "## Welcome to PyLadiesCon"
+WELCOME_MESSAGE_TITLE = f"{WELCOME_MESSAGE_START} 2026 on Discord! :tada::snake:"
 # Fixed id of the button, so that Discord routes a click to the bot after a restart too
 REGISTRATION_BUTTON_ID = "registration:register"
 
@@ -153,8 +156,9 @@ class RegistrationForm(discord.ui.Modal, title="PyLadiesCon 2026 Registration"):
         await interaction.user.add_roles(*roles)
 
         await self.log_registration_to_channel(interaction, name=name, order=order, roles=roles)
-        await self.log_registration_to_user(interaction, name=nickname)
+        # before the answer to the user: if that fails the ticket is registered all the same
         await self.registration_logger.mark_as_registered(tickets[0])
+        await self.log_registration_to_user(interaction, name=nickname)
         _logger.info(f"Registration successful: {order=}, {name=}")
 
     async def on_error(self, interaction: Interaction, error: Exception) -> None:
@@ -383,10 +387,11 @@ class RegistrationCog(commands.Cog):
     async def _show_in_form_channel(self, content: str, view: discord.ui.View | None) -> None:
         """Make the bot's message in the form channel say this, and post it if there is none.
 
-        Editing keeps the message in place: nobody is notified. Every message of the bot in
-        this channel is a form, or the notice that replaced it, whatever its wording was at
-        the time. So the newest one is edited, and an older one is deleted: its button would
-        still open the form. The messages of others are left alone.
+        Editing keeps the message in place: nobody is notified. The forms of the bot, and
+        the notices that replaced them, are found by how they start, which is the same in
+        any year. The newest one is edited, and an older one is deleted: its button would
+        still open the form. The messages of others are left alone, and so is an answer of
+        the bot to a command.
         """
         channel = self._form_channel()
         if channel is None:
@@ -394,7 +399,7 @@ class RegistrationCog(commands.Cog):
         messages = [
             message
             async for message in channel.history(limit=None)  # newest first
-            if message.author == self.bot.user
+            if message.author == self.bot.user and message.content.startswith(WELCOME_MESSAGE_START)
         ]
         if not messages:
             await channel.send(content, view=view)
