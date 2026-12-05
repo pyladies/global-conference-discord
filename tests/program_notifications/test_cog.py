@@ -132,11 +132,12 @@ async def test_session_in_a_room(cog, channels, monkeypatch):
     assert channels[ACTIVITIES_ID].sent == []
 
 
-def test_wording_follows_the_length_of_the_notice(cog, monkeypatch):
+@pytest.mark.parametrize(("minutes", "wording"), [(10, "in 10 minutes"), (1, "in 1 minute")])
+def test_wording_follows_the_length_of_the_notice(cog, monkeypatch, minutes, wording):
     [talk] = upcoming(cog, monkeypatch, "testing-in-python")
-    monkeypatch.setattr(cog_module, "NOTICE", timedelta(minutes=10))
+    monkeypatch.setattr(cog_module, "NOTICE", timedelta(minutes=minutes))
 
-    assert cog_module._when(talk) == "in 10 minutes"
+    assert cog_module._when(talk) == wording
 
 
 async def test_session_in_all_rooms(cog, channels, monkeypatch):

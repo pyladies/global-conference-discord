@@ -54,10 +54,13 @@ def _safe_posting_problem(channel: TextChannel) -> str | None:
 def _when(session: Session) -> str:
     """Return when a session starts as its announcement says it.
 
-    A session with a YouTube stream is announced when it starts, any other 5 minutes
+    A session with a YouTube stream is announced when it starts, any other ``NOTICE``
     ahead: see ``ProgramConnector.get_upcoming_sessions``.
     """
-    return "now" if session.livestream_url else f"in {NOTICE // timedelta(minutes=1)} minutes"
+    if session.livestream_url:
+        return "now"
+    minutes = NOTICE // timedelta(minutes=1)
+    return f"in {minutes} minute" if minutes == 1 else f"in {minutes} minutes"
 
 
 def _clean_name(configured: str) -> str:
@@ -208,7 +211,7 @@ class ProgramNotificationsCog(commands.Cog):
             self.notified_sessions.add(sprint.key)
             await self._send_sprint(sprint, when)
 
-        # the sessions that start now and those that start in 5 minutes, each under
+        # the sessions that start now and those that start later, each under
         # their own heading
         sessions_by_when: dict[str, list[Session]] = {}
         for session in sessions_to_notify:

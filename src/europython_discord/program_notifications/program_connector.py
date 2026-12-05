@@ -17,7 +17,8 @@ _SPRINT_KIND_CODE = "SPRINT"
 _UMBRELLA_KIND_CODE = "OTHER"
 _SPRINTS_TITLE = "Sprint Sessions"
 # how long ahead a session without a YouTube stream is announced, and for how long
-# after its start one with a stream still is
+# after its start one with a stream still is. A whole number of minutes, as the posts
+# say it in minutes.
 NOTICE = timedelta(minutes=5)
 
 
@@ -261,7 +262,7 @@ class ProgramConnector:
 
         A session with a YouTube stream is announced when it starts, by its slot on the
         schedule, so that the link is posted when the stream is on. Any other session
-        is announced 5 minutes ahead.
+        is announced ``NOTICE`` ahead.
         """
         now = await self._get_now()
 
@@ -278,7 +279,7 @@ class ProgramConnector:
 def _is_due(session: Session, now: datetime) -> bool:
     """Return whether this is the time to announce a session.
 
-    Both windows are 5 minutes long, so that a session is still announced after a
+    Both windows are ``NOTICE`` long, so that a session is still announced after a
     schedule update or a lost connection held it up.
     """
     if session.livestream_url:
