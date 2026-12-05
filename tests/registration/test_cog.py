@@ -800,6 +800,7 @@ async def test_the_periodic_update_and_on_ready_post_one_form(cog):
     await asyncio.gather(cog.on_ready(), cog.fetch_pretix_updates())
 
     assert len(slow.sent) == 1
+    assert slow.sent[0].edits == 0  # the update did not show the form again after on_ready
 
 
 async def test_the_periodic_update_after_the_unload_keeps_the_offline_notice(cog, form_channel):
