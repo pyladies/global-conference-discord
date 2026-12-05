@@ -481,3 +481,17 @@ async def test_has_no_data_after_a_failed_fetch(unused_tcp_port_factory):
         await pretix_connector.fetch_pretix_data()
 
     assert not pretix_connector.has_data
+
+
+async def test_a_cache_file_that_cannot_be_written(pretix_mock, tmp_path, caplog):
+    pretix_connector = PretixConnector(
+        url=pretix_mock.base_url,
+        token=PRETIX_API_TOKEN,
+        cache_file=tmp_path / "no-such-directory" / "pretix_cache.json",
+    )
+
+    await pretix_connector.fetch_pretix_data()
+
+    assert pretix_connector.has_data
+    assert pretix_connector.get_tickets(order="BR7UH", name="Eva Nováková")
+    assert "Could not write the pretix cache file" in caplog.text

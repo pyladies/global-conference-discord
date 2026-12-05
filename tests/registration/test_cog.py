@@ -19,8 +19,9 @@ from europython_discord.registration.config import RegistrationConfig
 from europython_discord.registration.pretix_connector import PretixConnector
 from europython_discord.registration.ticket import Ticket
 
-BOT_USER = SimpleNamespace(id=1)
-OTHER_USER = SimpleNamespace(id=2)
+BOT_USER = SimpleNamespace(id=1, bot=True)
+OTHER_USER = SimpleNamespace(id=2, bot=False)
+OTHER_BOT = SimpleNamespace(id=3, bot=True)
 
 
 class FakeMessage:
@@ -194,13 +195,15 @@ async def test_on_ready_keeps_the_messages_of_others(cog, form_channel):
 
 async def test_on_ready_restores_the_form_over_the_offline_notice(cog, form_channel):
     await cog.on_ready()
-    cog.fetch_pretix_updates.cancel = lambda: None
     await cog.cog_unload()
 
     (message,) = form_channel.messages
     assert "currently offline" in message.content
     assert message.view is None
 
+    # the cog is loaded again, as after a restart
+    await cog.cog_load()
+    cog.fetch_pretix_updates.cancel()
     await cog.on_ready()
 
     assert form_channel.messages == [message]
@@ -558,7 +561,7 @@ async def test_two_accounts_cannot_register_one_ticket_at_the_same_time(cog, log
     assert first.added_roles
     assert not second.added_roles
     assert second.nick is None
-    assert "You have already registered." in second_interaction.response.message
+    assert "A registration with this ticket is under way" in second_interaction.response.message
     assert [("REGISTERED" in m.content) for m in log_channel.sent] == [False, True]
 
 
@@ -635,3 +638,31 @@ async def test_a_ticket_is_registered_even_if_the_answer_to_the_user_fails(cog):
         await form.on_submit(interaction)
 
     assert cog.registration_logger.is_registered(ticket("Jane Doe"))
+
+
+async def test_on_ready_reports_the_form_of_another_bot(cog, form_channel, caplog):
+    old = form_channel.add(FakeMessage(OTHER_BOT, f"{WELCOME_MESSAGE_TITLE}\nthe form"))
+    old.jump_url = "https://discord.example/old-form"
+    quoted = form_channel.add(FakeMessage(OTHER_USER, f"{WELCOME_MESSAGE_TITLE} it says"))
+
+    await cog.on_ready()
+
+    assert form_channel.messages[:2] == [old, quoted]
+    assert old.edits == 0
+    assert len(form_channel.sent) == 1
+    assert caplog.text.count("of another bot is left in #registration-form") == 1
+    assert "https://discord.example/old-form" in caplog.text
+
+
+async def test_on_ready_after_the_unload_keeps_the_offline_notice(cog, form_channel):
+    slow = SlowChannel("registration-log")
+    cog.bot.channels[-1] = slow
+    cog.fetch_pretix_updates.cancel = lambda: None
+
+    # the unload starts while on_ready is reading the log channel, and a second on_ready
+    # arrives after it
+    await asyncio.gather(cog.on_ready(), cog.cog_unload(), cog.on_ready())
+
+    (message,) = form_channel.messages
+    assert "currently offline" in message.content
+    assert message.view is None

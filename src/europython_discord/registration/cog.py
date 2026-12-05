@@ -121,7 +121,10 @@ class RegistrationForm(discord.ui.Modal, title="PyLadiesCon 2026 Registration"):
 
         # the tickets of one order and name have the same key
         if not self.registration_logger.reserve(tickets[0]):
-            await self.log_error_to_user(interaction, "You have already registered.")
+            await self.log_error_to_user(
+                interaction,
+                "A registration with this ticket is under way. Please try again in a moment.",
+            )
             await self.log_error_to_channel(
                 interaction, f"Registration already under way: {order=}, {name=}"
             )
@@ -258,6 +261,8 @@ class RegistrationCog(commands.Cog):
         self._restore_complete = False
         self._restore_lock = asyncio.Lock()
         self._ready_lock = asyncio.Lock()
+        # an on_ready that waited for the lock must not put the form back after the unload
+        self._unloaded = False
         _logger.info("Cog 'Registration' has been initialized")
 
     @property
@@ -281,6 +286,8 @@ class RegistrationCog(commands.Cog):
             await self._on_ready()
 
     async def _on_ready(self) -> None:
+        if self._unloaded:
+            return
         await self._restore_registered_tickets()
         try:
             await self.pretix_connector.fetch_pretix_data()
@@ -397,11 +404,20 @@ class RegistrationCog(commands.Cog):
         channel = self._form_channel()
         if channel is None:
             return
-        messages = [
-            message
-            async for message in channel.history(limit=None)  # newest first
-            if message.author == self.bot.user and message.content.startswith(WELCOME_MESSAGE_START)
-        ]
+        messages = []
+        async for message in channel.history(limit=None):  # newest first
+            if not message.content.startswith(WELCOME_MESSAGE_START):
+                continue
+            if message.author == self.bot.user:
+                messages.append(message)
+            elif message.author.bot:
+                # such as the form of the bot before its token moved to another application
+                _logger.warning(
+                    "The form %s of another bot is left in #%s, its button does not work: "
+                    "delete it by hand",
+                    message.jump_url,
+                    channel.name,
+                )
         if not messages:
             await channel.send(content, view=view)
             return
@@ -416,6 +432,7 @@ class RegistrationCog(commands.Cog):
         """Register the form's button and start the periodic pretix update."""
         # Makes the button of the form message keep working after a restart
         self.bot.add_view(RegistrationView(self))
+        self._unloaded = False
         _logger.info("Scheduling periodic pretix update task.")
         self.fetch_pretix_updates.start()
 
@@ -430,7 +447,10 @@ class RegistrationCog(commands.Cog):
             "The registration bot is currently offline. "
             "We apologize for the inconvenience and are working hard to fix the issue."
         )
-        await self._show_in_form_channel(offline_message, None)
+        self._unloaded = True
+        # after an on_ready that is under way, which would put the form back
+        async with self._ready_lock:
+            await self._show_in_form_channel(offline_message, None)
 
     @tasks.loop(minutes=1)
     async def fetch_pretix_updates(self) -> None:

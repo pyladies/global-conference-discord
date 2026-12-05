@@ -70,15 +70,19 @@ class PretixConnector:
             await self._fetch_pretix_items()
             await self._fetch_pretix_orders(since=self._last_fetch)
 
-            if self._cache_file is not None:
-                async with aiofiles.open(self._cache_file, "w") as f:
-                    cache = PretixCache(
-                        item_names_by_id=self.item_names_by_id,
-                        tickets_by_key=self.tickets_by_key,
-                    )
-                    await f.write(cache.model_dump_json())
-
+            # the data is there, also if it cannot be written to the cache file
             self._last_fetch = now
+
+            if self._cache_file is not None:
+                cache = PretixCache(
+                    item_names_by_id=self.item_names_by_id,
+                    tickets_by_key=self.tickets_by_key,
+                )
+                try:
+                    async with aiofiles.open(self._cache_file, "w") as f:
+                        await f.write(cache.model_dump_json())
+                except OSError:
+                    _logger.exception("Could not write the pretix cache file %s", self._cache_file)
 
     async def _fetch_pretix_orders(self, since: datetime | None = None) -> None:
         # initially fetch all orders, then only fetch updates
