@@ -13,7 +13,7 @@ The bot has the following extensions ("Cogs"):
 
 * Ping: To check if the bot is running, write `$ping` in any channel. The bot will respond with `Pong!`.
 * Guild Statistics: As an organizer, write `$participants` in an organizer-only channel. The bot will respond with a list of roles, and the number of members per role.
-* Registration: On startup, the bot posts a registration form. New users must register using their Pretix ticket data. On success, the bot assigns the appropriate roles.
+* Registration: On startup, the bot posts a registration form, or updates the one it posted before instead of posting it again. New users must register using their Pretix ticket data. On success, the bot assigns the appropriate roles. Each attempt is written to the registration log channel, which is also where the bot looks up the tickets that are already registered when it starts.
 * Programme Notifications: Before each session, the bot posts a session summary and updates the livestream URLs.
 * Workshops: In the workshops registration channel, participants register for (and unregister from) the workshops listed in [`workshops.toml`](./workshops.toml). The workshops report channel lists the registered participants per workshop; the bot stores the registrations in those messages, so they must not be edited or deleted.
 
@@ -299,9 +299,10 @@ deploy. `worker*` is the plain long-running shape.
   (`registered_log.txt`, `pretix_cache.json`, `schedule_cache.json`) point at `/tmp` for that reason;
   do not change them back to relative paths.
 * **State is ephemeral.** `/tmp` is wiped on every deploy or restart. The Pretix and schedule caches
-  rebuild themselves from the APIs. The registered-tickets log resets, which removes the
-  cross-restart guard against one ticket being redeemed twice; a future improvement is to rebuild it
-  from the registration log channel at startup.
+  rebuild themselves from the APIs. The registered-tickets log resets too, so on startup the
+  bot reads the registered tickets back from the successful registrations in the registration log
+  channel. **Do not delete the bot's messages in that channel**: a ticket whose message is gone can be
+  registered again after the next restart.
 * Configuration is the committed `prod-config.toml` baked into the image, together with
   `livestreams.toml` and any other runtime `*.toml` file in the repository root (`test-*.toml` files
   are excluded). Changing any of them means a merge to `main` and the automatic redeploy that follows.

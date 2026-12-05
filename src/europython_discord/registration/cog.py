@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import ast
 import logging
 import os
+import re
 import textwrap
 
 import discord
@@ -18,6 +20,17 @@ _logger = logging.getLogger(__name__)
 # Discord's colon-syntax `:point_left:` does not work in button labels, so we use `\N{...}` here
 REGISTRATION_BUTTON_LABEL = "Register here \N{WHITE LEFT POINTING BACKHAND INDEX}"
 WELCOME_MESSAGE_TITLE = "## Welcome to PyLadiesCon 2026 on Discord! :tada::snake:"
+# Fixed id of the button, so that Discord routes a click to the bot after a restart too
+REGISTRATION_BUTTON_ID = "registration:register"
+
+# A successful registration in the registration log channel, as written by
+# `RegistrationForm.log_registration_to_channel`. The name and the order are the `repr()`
+# of what the user typed, so no input can make another message look like one of these.
+_QUOTED = r"""'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*\""""
+REGISTERED_LOG_ENTRY = re.compile(
+    r"\S+ \*\*<@!?\d+> REGISTERED\*\*\n"
+    rf"name=(?P<name>{_QUOTED}) order=(?P<order>{_QUOTED}) roles=\["
+)
 
 
 class RegistrationForm(discord.ui.Modal, title="PyLadiesCon 2026 Registration"):
@@ -163,6 +176,34 @@ class RegistrationForm(discord.ui.Modal, title="PyLadiesCon 2026 Registration"):
         await channel.send(content=f":x: **{interaction.user.mention} ERROR**\n{message}")
 
 
+class RegistrationView(discord.ui.View):
+    """Persistent view attached to the message in the registration form channel."""
+
+    def __init__(self, cog: RegistrationCog) -> None:
+        super().__init__(timeout=None)
+        self.cog = cog
+
+    @discord.ui.button(
+        label=REGISTRATION_BUTTON_LABEL,
+        style=discord.ButtonStyle.green,
+        custom_id=REGISTRATION_BUTTON_ID,
+    )
+    async def register(self, interaction: Interaction, _button: discord.ui.Button) -> None:
+        if not self.cog.restored:
+            # the tickets that are already registered are not known yet
+            await interaction.response.send_message(
+                "The registration bot is starting. Please try again in a minute.", ephemeral=True
+            )
+            return
+        await interaction.response.send_modal(
+            RegistrationForm(
+                config=self.cog.config,
+                pretix_connector=self.cog.pretix_connector,
+                registration_logger=self.cog.registration_logger,
+            )
+        )
+
+
 class RegistrationCog(commands.Cog):
     def __init__(self, bot: Client, config: RegistrationConfig) -> None:
         self.bot = bot
@@ -174,22 +215,14 @@ class RegistrationCog(commands.Cog):
             cache_file=self.config.pretix_cache_file,
         )
         self.registration_logger = RegistrationLogger(self.config.registered_cache_file)
+        # whether the registered tickets have been read back from the registration log channel
+        self.restored = False
         _logger.info("Cog 'Registration' has been initialized")
 
     @commands.Cog.listener()
     async def on_ready(self) -> None:
+        await self._restore_registered_tickets()
         await self.pretix_connector.fetch_pretix_data()
-
-        button = discord.ui.Button(style=discord.ButtonStyle.green, label=REGISTRATION_BUTTON_LABEL)
-        button.callback = lambda interaction: interaction.response.send_modal(
-            RegistrationForm(
-                config=self.config,
-                pretix_connector=self.pretix_connector,
-                registration_logger=self.registration_logger,
-            )
-        )
-        view = discord.ui.View(timeout=None)  # timeout=None to make it persistent
-        view.add_item(button)
 
         reg_help_channel = discord_get(
             self.bot.get_all_channels(), name=self.config.registration_help_channel_name
@@ -216,32 +249,101 @@ class RegistrationCog(commands.Cog):
             """
         )
 
+        channel = self._form_channel()
+        if channel is None:
+            return
+        view = RegistrationView(self)
+        message = await self._find_form_message(channel)
+        if message is None:
+            await channel.send(welcome_message, view=view)
+        else:
+            # editing keeps the message in place: nothing is deleted and nobody is notified
+            await message.edit(content=welcome_message, view=view)
+
+    async def _restore_registered_tickets(self) -> None:
+        """Read the registered tickets back from the registration log channel.
+
+        The log file does not survive a restart where the file system is ephemeral, the
+        messages of the channel do. Without them the registration still works, only a
+        ticket that was registered before the restart is not refused.
+        """
+        if self.restored:  # on_ready is also triggered after reconnecting
+            return
+        channel = discord_get(
+            self.bot.get_all_channels(), name=self.config.registration_log_channel_name
+        )
+        if channel is None:
+            _logger.error(
+                "Registration log channel %r not found, the registered tickets are not restored",
+                self.config.registration_log_channel_name,
+            )
+            self.restored = True
+            return
+
+        entries = 0
+        try:
+            async for message in channel.history(limit=None):
+                if message.author != self.bot.user:
+                    continue
+                match = REGISTERED_LOG_ENTRY.match(message.content)
+                if match is None:
+                    continue
+                name = ast.literal_eval(match["name"])
+                order = ast.literal_eval(match["order"])
+                self.registration_logger.restore(
+                    self.pretix_connector.candidate_keys(order=order, name=name)
+                )
+                entries += 1
+        except discord.HTTPException:
+            _logger.exception("Could not read all the registered tickets from #%s", channel.name)
+        _logger.info("Restored %d registrations from #%s", entries, channel.name)
+        self.restored = True
+
+    def _form_channel(self) -> discord.TextChannel | None:
         channel = discord_get(
             self.bot.get_all_channels(), name=self.config.registration_form_channel_name
         )
-        await channel.purge()
-        await channel.send(welcome_message, view=view)
+        if channel is None:
+            _logger.error(
+                "Registration form channel %r not found", self.config.registration_form_channel_name
+            )
+        return channel
+
+    async def _find_form_message(self, channel: discord.TextChannel) -> discord.Message | None:
+        """Find the bot's own form (or "currently offline") message, if it was posted before."""
+        async for message in channel.history(limit=100):
+            if message.author == self.bot.user and message.content.startswith(
+                WELCOME_MESSAGE_TITLE
+            ):
+                return message
+        return None
 
     async def cog_load(self) -> None:
-        """Load the initial schedule."""
+        """Register the form's button and start the periodic pretix update."""
+        # Makes the button of the form message keep working after a restart
+        self.bot.add_view(RegistrationView(self))
         _logger.info("Scheduling periodic pretix update task.")
         self.fetch_pretix_updates.start()
 
     async def cog_unload(self) -> None:
-        """Load the initial schedule."""
+        """Stop the periodic pretix update and turn the form into an offline notice."""
         _logger.info("Canceling periodic pretix update task.")
         self.fetch_pretix_updates.cancel()
 
         _logger.info("Replacing registration form with 'currently offline' message")
-        reg_channel = discord_get(
-            self.bot.get_all_channels(), name=self.config.registration_form_channel_name
-        )
-        await reg_channel.purge()
-        await reg_channel.send(
+        channel = self._form_channel()
+        if channel is None:
+            return
+        offline_message = (
             f"{WELCOME_MESSAGE_TITLE}\n"
             "The registration bot is currently offline. "
             "We apologize for the inconvenience and are working hard to fix the issue."
         )
+        message = await self._find_form_message(channel)
+        if message is None:
+            await channel.send(offline_message)
+        else:
+            await message.edit(content=offline_message, view=None)
 
     @tasks.loop(minutes=1)
     async def fetch_pretix_updates(self) -> None:

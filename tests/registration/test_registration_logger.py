@@ -72,3 +72,14 @@ async def test_register_already_registered_ticket(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match="already registered"):
         await logger.mark_as_registered(ticket)
+
+
+def test_restore(tmp_path: Path) -> None:
+    logger = RegistrationLogger(tmp_path / "registrations.txt")
+
+    logger.restore(["ABC01-johndoe"])
+
+    assert logger.is_registered(
+        Ticket(order="ABC01", name="John Doe", type="Business", variation="Tutorials")
+    )
+    assert not (tmp_path / "registrations.txt").exists()

@@ -155,10 +155,9 @@ class PretixConnector:
         _logger.info("Fetched %d results in %.3f s", len(results), time.perf_counter() - start)
         return results
 
-    def get_tickets(self, *, order: str, name: str) -> list[Ticket]:
-        """Get the tickets for a given order ID and name, or None if none was found."""
-        _logger.debug("Lookup for order '%s' and name '%s'", order, name)
-
+    @staticmethod
+    def candidate_keys(*, order: str, name: str) -> list[str]:
+        """Get the ticket keys that an order ID and a name, as typed in the form, can stand for."""
         # convert ticket ID to order ID ('#ABC01-1' -> 'ABC01')
         order = order.lstrip("#")
         order = order.split("-")[0]
@@ -168,11 +167,16 @@ class PretixConnector:
         # prevent abuse by limiting the number of possible permutations to test
         max_name_components = 5
         name_parts = name.split(maxsplit=max_name_components - 1)
-        for permutation in itertools.permutations(name_parts):
-            possible_name = " ".join(permutation)
+        return [
+            generate_ticket_key(order=order, name=" ".join(permutation))
+            for permutation in itertools.permutations(name_parts)
+        ]
 
-            key = generate_ticket_key(order=order, name=possible_name)
+    def get_tickets(self, *, order: str, name: str) -> list[Ticket]:
+        """Get the tickets for a given order ID and name, or None if none was found."""
+        _logger.debug("Lookup for order '%s' and name '%s'", order, name)
 
+        for key in self.candidate_keys(order=order, name=name):
             if key in self.tickets_by_key:
                 return list(self.tickets_by_key[key])
 

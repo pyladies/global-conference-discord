@@ -1,5 +1,6 @@
 import asyncio
 import logging
+from collections.abc import Iterable
 from pathlib import Path
 
 import aiofiles
@@ -28,6 +29,10 @@ class RegistrationLogger:
     def is_registered(self, ticket: Ticket) -> bool:
         """Check if a ticket is already registered."""
         return ticket.key in self._registered_ticket_keys
+
+    def restore(self, ticket_keys: Iterable[str]) -> None:
+        """Mark tickets as registered that are known from elsewhere than the log file."""
+        self._registered_ticket_keys.update(ticket_keys)
 
     async def mark_as_registered(self, ticket: Ticket) -> None:
         """Mark a ticket as registered. Raise ValueError if it was registered before."""
