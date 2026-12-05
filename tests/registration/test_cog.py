@@ -139,13 +139,18 @@ class FakeResponse:
         self.message: str | None = None
         self.modal: object = None
         self.deferred = False
+        self.deferred_with: dict[str, bool] = {}
+        self.fails_to_defer = False
         self.followups: list[str] = []
 
     def is_done(self) -> bool:
         return self.deferred or self.message is not None or self.modal is not None
 
-    async def defer(self, *, ephemeral: bool, thinking: bool) -> None:  # noqa: ARG002
+    async def defer(self, *, ephemeral: bool, thinking: bool) -> None:
+        if self.fails_to_defer:
+            raise OSError("connection lost")
         self.deferred = True
+        self.deferred_with = {"ephemeral": ephemeral, "thinking": thinking}
 
     async def send_message(self, content: str, *, ephemeral: bool) -> None:  # noqa: ARG002
         assert not self.is_done()
@@ -611,7 +616,8 @@ async def test_a_registration_is_logged_and_remembered(cog, log_channel):
 
     assert member.nick == "Jane Doe"
     assert [role.name for role in member.added_roles] == ["Participant"]
-    assert interaction.response.deferred
+    # only the user sees the answer, and that the bot is at it until then
+    assert interaction.response.deferred_with == {"ephemeral": True, "thinking": True}
     assert interaction.response.message is None
     assert "you are now registered" in interaction.response.followups[0]
     assert "REGISTERED" in log_channel.sent[0].content
@@ -761,3 +767,62 @@ async def test_an_error_is_answered_as_a_follow_up(cog):
     assert interaction.response.deferred
     assert "We cannot find your ticket" in interaction.response.followups[0]
     assert "<#registration-help>" in interaction.response.followups[0]
+
+
+async def test_an_error_after_the_form_is_deferred_is_answered_as_a_follow_up(cog, log_channel):
+    form, interaction = submission(cog, FakeMember(fails=True))
+    with pytest.raises(OSError, match="connection lost") as error:
+        await form.on_submit(interaction)
+
+    await form.on_error(interaction, error.value)
+
+    assert interaction.response.message is None
+    assert "Something went wrong." in interaction.response.followups[0]
+    assert "ERROR" in log_channel.sent[0].content
+
+
+async def test_an_error_before_the_form_is_deferred_is_the_first_answer(cog):
+    form, interaction = submission(cog, FakeMember())
+    interaction.response.fails_to_defer = True
+    with pytest.raises(OSError, match="connection lost") as error:
+        await form.on_submit(interaction)
+
+    await form.on_error(interaction, error.value)
+
+    assert "Something went wrong." in interaction.response.message
+    assert not interaction.response.followups
+
+
+async def test_the_periodic_update_and_on_ready_post_one_form(cog):
+    slow = SlowChannel("registration-form")
+    cog.bot.channels[0] = slow
+
+    await asyncio.gather(cog.on_ready(), cog.fetch_pretix_updates())
+
+    assert len(slow.sent) == 1
+
+
+async def test_the_periodic_update_after_the_unload_keeps_the_offline_notice(cog, form_channel):
+    form_channel.fails_to_send = True
+    await cog.on_ready()  # the form could not be shown: the update would try again
+    form_channel.fails_to_send = False
+    cog.fetch_pretix_updates.cancel = lambda: None
+    await cog.cog_unload()
+
+    await cog.fetch_pretix_updates()
+
+    (message,) = form_channel.messages
+    assert "currently offline" in message.content
+
+
+async def test_the_periodic_update_goes_on_after_an_unexpected_error(cog, log_channel, caplog):
+    log_channel.guild = None  # an error that the restore does not handle itself
+
+    await cog.fetch_pretix_updates()
+
+    assert "the next update tries again" in caplog.text
+
+    log_channel.guild = SimpleNamespace(me=BOT_USER)
+    await cog.fetch_pretix_updates()
+
+    assert cog.form_open

@@ -514,11 +514,15 @@ class RegistrationCog(commands.Cog):
             _logger.exception("Periodic pretix update failed")
         if not self.bot.is_ready():
             return
-        if not self._restore_complete:
-            # the registration log channel could not be read when the bot got ready
-            await self._restore_registered_tickets()
-        if not self._form_shown:
-            # neither could the form be shown; not while an on_ready is doing that
-            async with self._ready_lock:
-                if not self._form_shown and not self._unloaded:
-                    await self._post_form()
+        try:
+            if not self._restore_complete:
+                # the registration log channel could not be read when the bot got ready
+                await self._restore_registered_tickets()
+            if not self._form_shown:
+                # neither could the form be shown; not while an on_ready is doing that
+                async with self._ready_lock:
+                    if not self._form_shown and not self._unloaded:
+                        await self._post_form()
+        except Exception:
+            # an error that gets out of here would end the periodic update for good
+            _logger.exception("Could not open the registration form, the next update tries again")
