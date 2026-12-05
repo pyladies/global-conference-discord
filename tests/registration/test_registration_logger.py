@@ -105,3 +105,16 @@ def test_reserve_a_registered_ticket(tmp_path: Path) -> None:
     assert not logger.reserve(
         Ticket(order="ABC01", name="John Doe", type="Business", variation="Tutorials")
     )
+
+
+@pytest.mark.asyncio
+async def test_register_ticket_with_a_log_file_that_cannot_be_written(
+    tmp_path: Path, caplog
+) -> None:
+    logger = RegistrationLogger(tmp_path / "no-such-directory" / "registrations.txt")
+    ticket = Ticket(order="ABC01", name="John Doe", type="Business", variation="Tutorials")
+
+    await logger.mark_as_registered(ticket)
+
+    assert logger.is_registered(ticket)
+    assert "Could not write ABC01-johndoe" in caplog.text

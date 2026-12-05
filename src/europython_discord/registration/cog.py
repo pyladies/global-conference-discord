@@ -48,6 +48,15 @@ def _channel_mention(channels: Iterable[discord.abc.GuildChannel], name: str) ->
     return channel.mention
 
 
+def _can_read_history(channel: discord.TextChannel) -> bool:
+    """Whether the bot can read the earlier messages of a channel.
+
+    Without the permission Discord answers with no messages, not with an error: the channel
+    would look empty.
+    """
+    return channel.permissions_for(channel.guild.me).read_message_history
+
+
 class RegistrationForm(discord.ui.Modal, title="PyLadiesCon 2026 Registration"):
     def __init__(
         self,
@@ -81,6 +90,10 @@ class RegistrationForm(discord.ui.Modal, title="PyLadiesCon 2026 Registration"):
         """Assign nickname and roles to the user and send a confirmation message."""
         name = self.name_field.value
         order = self.order_field.value
+
+        # Discord waits three seconds for an answer, the nickname and the roles can take
+        # longer: the user sees that the bot is at it, and gets the answer as a follow-up
+        await interaction.response.defer(ephemeral=True, thinking=True)
 
         _logger.info(f"Registration attempt: {order=}, {name=}")
         tickets = self.pretix_connector.get_tickets(order=order, name=name)
@@ -158,9 +171,18 @@ class RegistrationForm(discord.ui.Modal, title="PyLadiesCon 2026 Registration"):
         _logger.info("Assigning %r role_names=%r", name, role_names)
         await interaction.user.add_roles(*roles)
 
-        await self.log_registration_to_channel(interaction, name=name, order=order, roles=roles)
-        # before the answer to the user: if that fails the ticket is registered all the same
+        # the roles are assigned: whatever fails from here on, the ticket is registered
         await self.registration_logger.mark_as_registered(tickets[0])
+        try:
+            await self.log_registration_to_channel(interaction, name=name, order=order, roles=roles)
+        except Exception:
+            _logger.exception(
+                "Could not write the registration of %s (order=%r, name=%r) to the registration "
+                "log channel: the ticket can be registered again after a restart",
+                interaction.user,
+                order,
+                name,
+            )
         await self.log_registration_to_user(interaction, name=nickname)
         _logger.info(f"Registration successful: {order=}, {name=}")
 
@@ -180,12 +202,18 @@ class RegistrationForm(discord.ui.Modal, title="PyLadiesCon 2026 Registration"):
             await self.log_error_to_channel(interaction, f"{error.__class__.__name__}: {error}")
 
     @staticmethod
-    async def log_registration_to_user(interaction: Interaction, *, name: str) -> None:
-        await interaction.response.send_message(
+    async def _answer(interaction: Interaction, message: str) -> None:
+        """Answer the user: as a follow-up once the interaction has got its first answer."""
+        if interaction.response.is_done():
+            await interaction.followup.send(message, ephemeral=True)
+        else:
+            await interaction.response.send_message(message, ephemeral=True)
+
+    async def log_registration_to_user(self, interaction: Interaction, *, name: str) -> None:
+        await self._answer(
+            interaction,
             f"Thank you {name}, you are now registered!\n\n"
             f"Also, your nickname was changed to the name you used to register your ticket. ",
-            ephemeral=True,
-            delete_after=None,
         )
 
     async def log_registration_to_channel(
@@ -204,10 +232,8 @@ class RegistrationForm(discord.ui.Modal, title="PyLadiesCon 2026 Registration"):
         help_channel = _channel_mention(
             interaction.guild.channels, self.config.registration_help_channel_name
         )
-        await interaction.response.send_message(
-            f"{message} If you need help, please contact us in {help_channel}.",
-            ephemeral=True,
-            delete_after=None,
+        await self._answer(
+            interaction, f"{message} If you need help, please contact us in {help_channel}."
         )
 
     async def log_error_to_channel(self, interaction: Interaction, message: str) -> None:
@@ -263,6 +289,8 @@ class RegistrationCog(commands.Cog):
         self._ready_lock = asyncio.Lock()
         # an on_ready that waited for the lock must not put the form back after the unload
         self._unloaded = False
+        # whether the form is in the form channel, if not the periodic update tries again
+        self._form_shown = False
         _logger.info("Cog 'Registration' has been initialized")
 
     @property
@@ -294,7 +322,11 @@ class RegistrationCog(commands.Cog):
         except Exception:
             # the form is posted all the same, its button opens it once the data is there
             _logger.exception("Could not fetch the pretix data, the periodic update tries again")
+        await self._post_form()
 
+    async def _post_form(self) -> None:
+        """Show the form in the form channel; if that fails the periodic update tries again."""
+        self._form_shown = False
         help_channel = _channel_mention(
             self.bot.get_all_channels(), self.config.registration_help_channel_name
         )
@@ -320,8 +352,16 @@ class RegistrationCog(commands.Cog):
             """
         )
 
-        # without the blank lines around it: the form is found again by how it starts
-        await self._show_in_form_channel(welcome_message.strip(), RegistrationView(self))
+        try:
+            # without the blank lines around it: the form is found again by how it starts
+            self._form_shown = await self._show_in_form_channel(
+                welcome_message.strip(), RegistrationView(self)
+            )
+        except Exception:
+            # such as a lost connection: the channel would stay on the offline notice
+            _logger.exception(
+                "Could not show the registration form, the periodic update tries again"
+            )
 
     async def _restore_registered_tickets(self) -> None:
         """Read the registered tickets back from the registration log channel.
@@ -342,16 +382,23 @@ class RegistrationCog(commands.Cog):
                     self.config.registration_log_channel_name,
                 )
                 return
+            if not _can_read_history(channel):
+                _logger.error(
+                    "The bot needs the Read Message History permission in #%s to know the "
+                    "registered tickets, the form stays closed",
+                    channel.name,
+                )
+                return
 
             entries = 0
-            entries_of_others = 0
             try:
                 async for message in channel.history(limit=None):
                     match = REGISTERED_LOG_ENTRY.match(message.content)
                     if match is None:
                         continue
-                    if message.author != self.bot.user:
-                        entries_of_others += 1
+                    # also the entries of the bot before its token moved to another
+                    # application: of any bot, a person can write in the channel as well
+                    if not message.author.bot:
                         continue
                     try:
                         name = ast.literal_eval(match["name"])
@@ -372,13 +419,6 @@ class RegistrationCog(commands.Cog):
                     entries,
                 )
                 return
-            if entries_of_others:
-                # such as the entries of the bot before its token moved to another application
-                _logger.warning(
-                    "Left out %d registrations in #%s that this bot did not write",
-                    entries_of_others,
-                    channel.name,
-                )
             _logger.info("Restored %d registrations from #%s", entries, channel.name)
             self._restore_complete = True
 
@@ -392,8 +432,11 @@ class RegistrationCog(commands.Cog):
             )
         return channel
 
-    async def _show_in_form_channel(self, content: str, view: discord.ui.View | None) -> None:
+    async def _show_in_form_channel(self, content: str, view: discord.ui.View | None) -> bool:
         """Make the bot's message in the form channel say this, and post it if there is none.
+
+        Return whether it is there now: not without the channel, or the permission to find
+        the message that is there already.
 
         Editing keeps the message in place: nobody is notified. The forms of the bot, and
         the notices that replaced them, are found by how they start, which is the same in
@@ -403,7 +446,15 @@ class RegistrationCog(commands.Cog):
         """
         channel = self._form_channel()
         if channel is None:
-            return
+            return False
+        if not _can_read_history(channel):
+            # the channel would look empty, and get another form on every start
+            _logger.error(
+                "The bot needs the Read Message History permission in #%s to find its form, "
+                "the form is not posted",
+                channel.name,
+            )
+            return False
         messages = []
         async for message in channel.history(limit=None):  # newest first
             if not message.content.startswith(WELCOME_MESSAGE_START):
@@ -420,13 +471,14 @@ class RegistrationCog(commands.Cog):
                 )
         if not messages:
             await channel.send(content, view=view)
-            return
+            return True
         await messages[0].edit(content=content, view=view)
         for message in messages[1:]:
             try:
                 await message.delete()
             except discord.HTTPException:  # noqa: PERF203 (the other forms are still deleted)
                 _logger.exception("Could not delete the older form %s", message.jump_url)
+        return True
 
     async def cog_load(self) -> None:
         """Register the form's button and start the periodic pretix update."""
@@ -460,6 +512,13 @@ class RegistrationCog(commands.Cog):
             _logger.info("Finished the periodic pretix update.")
         except Exception:
             _logger.exception("Periodic pretix update failed")
-        if not self._restore_complete and self.bot.is_ready():
+        if not self.bot.is_ready():
+            return
+        if not self._restore_complete:
             # the registration log channel could not be read when the bot got ready
             await self._restore_registered_tickets()
+        if not self._form_shown:
+            # neither could the form be shown; not while an on_ready is doing that
+            async with self._ready_lock:
+                if not self._form_shown and not self._unloaded:
+                    await self._post_form()

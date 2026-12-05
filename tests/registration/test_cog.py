@@ -46,6 +46,9 @@ class FakeChannel:
     def __init__(self, name: str, messages: list[FakeMessage] | None = None) -> None:
         self.name = name
         self.mention = f"<#{name}>"
+        self.guild = SimpleNamespace(me=BOT_USER)
+        self.can_read_history = True
+        self.fails_to_send = False
         self.messages: list[FakeMessage] = []
         self.sent: list[FakeMessage] = []
         for message in messages or []:
@@ -60,7 +63,12 @@ class FakeChannel:
         for message in reversed(self.messages):
             yield message
 
+    def permissions_for(self, _member: object) -> SimpleNamespace:
+        return SimpleNamespace(read_message_history=self.can_read_history)
+
     async def send(self, content: str, view: object = None) -> None:
+        if self.fails_to_send:
+            raise OSError("connection lost")
         message = self.add(FakeMessage(BOT_USER, content))
         message.view = view
         self.sent.append(message)
@@ -125,21 +133,31 @@ def ticket(name: str, order: str = "ABC01") -> Ticket:
 
 
 class FakeResponse:
+    """The first answer to an interaction, and the follow-ups after it."""
+
     def __init__(self) -> None:
         self.message: str | None = None
         self.modal: object = None
+        self.deferred = False
+        self.followups: list[str] = []
 
-    async def send_message(
-        self,
-        content: str,
-        *,
-        ephemeral: bool,  # noqa: ARG002
-        delete_after: float | None = None,  # noqa: ARG002
-    ) -> None:
+    def is_done(self) -> bool:
+        return self.deferred or self.message is not None or self.modal is not None
+
+    async def defer(self, *, ephemeral: bool, thinking: bool) -> None:  # noqa: ARG002
+        self.deferred = True
+
+    async def send_message(self, content: str, *, ephemeral: bool) -> None:  # noqa: ARG002
+        assert not self.is_done()
         self.message = content
 
     async def send_modal(self, modal: object) -> None:
         self.modal = modal
+
+    async def send(self, content: str, *, ephemeral: bool) -> None:  # noqa: ARG002
+        """Send a follow-up: this object is the interaction's `followup` as well."""
+        assert self.is_done()
+        self.followups.append(content)
 
 
 @pytest.fixture
@@ -259,12 +277,21 @@ async def test_failed_registrations_are_not_restored(cog, log_channel):
     assert not cog.registration_logger.is_registered(ticket("Jane Doe"))
 
 
-async def test_entries_written_by_others_are_not_restored(cog, log_channel):
+async def test_entries_written_by_a_person_are_not_restored(cog, log_channel):
     log_channel.add(registered_entry("Jane Doe", "ABC01", author=OTHER_USER))
 
     await cog.on_ready()
 
     assert not cog.registration_logger.is_registered(ticket("Jane Doe"))
+
+
+async def test_entries_written_by_another_bot_account_are_restored(cog, log_channel):
+    # such as the bot before its token moved to another application
+    log_channel.add(registered_entry("Jane Doe", "ABC01", author=OTHER_BOT))
+
+    await cog.on_ready()
+
+    assert cog.registration_logger.is_registered(ticket("Jane Doe"))
 
 
 async def test_the_log_channel_is_read_once(cog, log_channel):
@@ -285,14 +312,51 @@ async def test_the_form_stays_closed_without_the_log_channel(cog, log_channel, c
     assert "Registration log channel 'registration-log' not found" in caplog.text
 
 
-async def test_entries_written_by_others_are_reported(cog, log_channel, caplog):
-    log_channel.add(registered_entry("Jane Doe", "ABC01", author=OTHER_USER))
-    log_channel.add(registered_entry("John Doe", "ABC02", author=OTHER_USER))
-    log_channel.add(FakeMessage(OTHER_USER, "thanks for the help!"))
+async def test_the_form_stays_closed_without_the_permission_to_read_the_log_channel(
+    cog, log_channel, caplog
+):
+    # Discord then answers with no messages, as if nobody had registered
+    log_channel.can_read_history = False
 
     await cog.on_ready()
 
-    assert "Left out 2 registrations in #registration-log" in caplog.text
+    assert not cog.form_open
+    assert "Read Message History permission in #registration-log" in caplog.text
+
+    log_channel.can_read_history = True
+    await cog.fetch_pretix_updates()
+
+    assert cog.form_open
+
+
+async def test_no_form_is_posted_without_the_permission_to_find_it(cog, form_channel, caplog):
+    form_channel.can_read_history = False
+
+    await cog.on_ready()
+
+    assert not form_channel.sent
+    assert "Read Message History permission in #registration-form" in caplog.text
+
+    form_channel.can_read_history = True
+    await cog.fetch_pretix_updates()
+
+    assert len(form_channel.sent) == 1
+
+
+async def test_the_periodic_update_shows_a_form_that_could_not_be_shown(cog, form_channel, caplog):
+    form_channel.fails_to_send = True
+
+    await cog.on_ready()
+
+    assert not form_channel.sent
+    assert "Could not show the registration form" in caplog.text
+
+    form_channel.fails_to_send = False
+    await cog.fetch_pretix_updates()
+    await cog.fetch_pretix_updates()
+
+    assert len(form_channel.sent) == 1
+    assert form_channel.sent[0].edits == 0  # shown once, not again by each update
 
 
 async def test_the_button_waits_for_the_registered_tickets(cog):
@@ -532,7 +596,10 @@ def submission(cog: RegistrationCog, member: FakeMember) -> tuple[RegistrationFo
     guild = SimpleNamespace(
         roles=[SimpleNamespace(name="Participant")], channels=cog.bot.get_all_channels()
     )
-    interaction = SimpleNamespace(client=cog.bot, user=member, guild=guild, response=FakeResponse())
+    response = FakeResponse()
+    interaction = SimpleNamespace(
+        client=cog.bot, user=member, guild=guild, response=response, followup=response
+    )
     return form, interaction
 
 
@@ -544,7 +611,9 @@ async def test_a_registration_is_logged_and_remembered(cog, log_channel):
 
     assert member.nick == "Jane Doe"
     assert [role.name for role in member.added_roles] == ["Participant"]
-    assert "you are now registered" in interaction.response.message
+    assert interaction.response.deferred
+    assert interaction.response.message is None
+    assert "you are now registered" in interaction.response.followups[0]
     assert "REGISTERED" in log_channel.sent[0].content
     assert cog.registration_logger.is_registered(ticket("Jane Doe"))
 
@@ -561,7 +630,9 @@ async def test_two_accounts_cannot_register_one_ticket_at_the_same_time(cog, log
     assert first.added_roles
     assert not second.added_roles
     assert second.nick is None
-    assert "A registration with this ticket is under way" in second_interaction.response.message
+    assert (
+        "A registration with this ticket is under way" in second_interaction.response.followups[0]
+    )
     assert [("REGISTERED" in m.content) for m in log_channel.sent] == [False, True]
 
 
@@ -633,7 +704,7 @@ async def test_a_ticket_is_registered_even_if_the_answer_to_the_user_fails(cog):
     async def fail(*_args: object, **_kwargs: object) -> None:
         raise OSError("interaction expired")
 
-    interaction.response.send_message = fail
+    interaction.response.send = fail
     with pytest.raises(OSError, match="interaction expired"):
         await form.on_submit(interaction)
 
@@ -666,3 +737,27 @@ async def test_on_ready_after_the_unload_keeps_the_offline_notice(cog, form_chan
     (message,) = form_channel.messages
     assert "currently offline" in message.content
     assert message.view is None
+
+
+async def test_a_ticket_is_registered_even_if_it_cannot_be_logged(cog, log_channel, caplog):
+    log_channel.fails_to_send = True
+    member = FakeMember()
+    form, interaction = submission(cog, member)
+
+    await form.on_submit(interaction)
+
+    assert member.added_roles
+    assert cog.registration_logger.is_registered(ticket("Jane Doe"))
+    assert "you are now registered" in interaction.response.followups[0]
+    assert "can be registered again after a restart" in caplog.text
+
+
+async def test_an_error_is_answered_as_a_follow_up(cog):
+    form, interaction = submission(cog, FakeMember())
+    cog.pretix_connector.tickets = []  # Pretix does not know the ticket
+
+    await form.on_submit(interaction)
+
+    assert interaction.response.deferred
+    assert "We cannot find your ticket" in interaction.response.followups[0]
+    assert "<#registration-help>" in interaction.response.followups[0]

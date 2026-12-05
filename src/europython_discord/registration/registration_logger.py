@@ -62,5 +62,9 @@ class RegistrationLogger:
 
             self._registered_ticket_keys.add(ticket.key)
 
-            async with aiofiles.open(self._log_file, mode="a") as fp:
-                await fp.write(f"{ticket.key}\n")
+            try:
+                async with aiofiles.open(self._log_file, mode="a") as fp:
+                    await fp.write(f"{ticket.key}\n")
+            except OSError:
+                # the ticket is registered all the same, until the bot restarts
+                _logger.exception("Could not write %s to %s", ticket.key, self._log_file)
